@@ -34,15 +34,16 @@ struct CostAcceptanceTests {
 
     @Test func sessionLookupUsesLowercaseUUIDInProjectDirectory() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let project = directory.appendingPathComponent("synthetic-encoded-project")
+        let worktree = "/synthetic/encoded.project"
+        let project = directory.appendingPathComponent(ClaudeSessions.projectDirectoryName(for: worktree))
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let id = UUID(uuidString: "ABCDEF12-1234-1234-1234-123456789ABC")!
         let file = project.appendingPathComponent("\(id.uuidString.lowercased()).jsonl")
         try Data().write(to: file)
-        let found = try #require(ClaudeSessions.sessionFile(id: id, projectsRoot: directory))
+        let found = try #require(ClaudeSessions.sessionFile(id: id, worktree: worktree, projectsRoot: directory))
         #expect(found.resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
-        #expect(ClaudeSessions.sessionFile(id: UUID(), projectsRoot: directory) == nil)
+        #expect(ClaudeSessions.sessionFile(id: UUID(), worktree: worktree, projectsRoot: directory) == nil)
     }
 
     @Test func pricesPreferExactThenLongestPrefix() throws {

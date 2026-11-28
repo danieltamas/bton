@@ -35,7 +35,9 @@ struct SessionFileLookupAcceptanceTests {
         #expect(ClaudeSessions.sessionFile(id: id, worktree: nil, projectsRoot: directory) == nil)
     }
 
-    @Test func sessionLookupFallsBackWhenWorktreeFolderDoesNotContainSession() throws {
+    // Behavior change: no search of the other project folders, which never found a transcript
+    // the worktree's folder missed and cost a core on a Mac with thousands of them.
+    @Test func sessionLookupDoesNotSearchOtherProjectFolders() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let project = directory.appendingPathComponent("synthetic-other-project")
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -46,8 +48,8 @@ struct SessionFileLookupAcceptanceTests {
         try Data().write(to: file)
         let worktree = "/Users/d/Sites/bton/.worktrees/x"
 
-        let found = try #require(ClaudeSessions.sessionFile(id: id, worktree: worktree, projectsRoot: directory))
-        #expect(found.resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
-        #expect(ClaudeSessions.sessionFile(id: UUID(), worktree: worktree, projectsRoot: directory) == nil)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(ClaudeSessions.sessionFile(id: id, worktree: worktree, projectsRoot: directory) == nil)
+        #expect(ClaudeSessions.sessionFile(id: id, worktree: nil, projectsRoot: directory) == nil)
     }
 }

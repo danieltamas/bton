@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**No part of Bton searches every Claude Code project folder for a transcript any more.** 0.42.1 stopped the schedule rows doing it; the open Session view (every 2 seconds), the cost refresh of running jobs (every 30 seconds) and the graph-use count still did, for every job whose transcript is not in its worktree's folder: every Codex job, and every Claude job whose transcript Claude Code has deleted. Bton starts each agent in the job's worktree, so the transcript is in that folder or nowhere; the lookup now checks that one folder and stops.
+
 ## 0.42.1 (2026-11-28)
 
 **Bton no longer burns a core after a launch looking for old schedule transcripts.** A schedule job's row names the PRs its agent worked on, read from the job's Claude transcript. After each launch Bton reads them again for every ended schedule job, 25 at a time, and where the transcript was not in the job's own project folder it looked in every folder under `~/.claude/projects`. On a Mac with 9,133 such folders and about 2,000 ended schedule jobs, a quarter of them with transcripts Claude Code had already deleted, that was minutes at 100% CPU and over 1 GB after the 0.42.0 update (2026-11-28). In a sample of 200 of those jobs, the wider search found no transcript the job's own folder did not have (146 there, 54 gone), so the row now looks only in the job's own folder, the one the engine has looked in first since 0.23.0.

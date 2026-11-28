@@ -792,7 +792,7 @@ actor Dispatcher {
         // Before the trim: the export is the one whole account of the job. Without it the output
         // and log stay whole instead.
         let exported = await SessionExport.write(job, in: jobs) {
-            ClaudeSessions.sessionFile(id: $0.id, worktree: $0.worktree, searching: false)
+            ClaudeSessions.sessionFile(id: $0.id, worktree: $0.worktree)
         }
         if !exported { jobs.note(job.id, "session file not written: the output and log are kept whole") }
         jobs.stopHelpers(job.id)
