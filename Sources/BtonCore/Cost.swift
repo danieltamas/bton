@@ -117,15 +117,18 @@ public enum ClaudeSessions {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
     }
 
-    /// The transcript of a session, in the project folder of the directory it ran in: one probe.
-    /// Bton starts every agent in the job's worktree, so the transcript is there or nowhere. No
-    /// search of the other folders: one Mac had 9,133, the search ran for every missing
-    /// transcript (a Codex job's, one Claude Code deleted) and never found one the probe missed.
+    /// The transcript of a session, in the project folder of the directory it ran in. Bton starts
+    /// every agent in the job's worktree, so it is in that folder, under the path as recorded or,
+    /// for a clone reached through a symlink, as resolved. No search of the other folders: one
+    /// Mac had 9,133, the search ran for every missing transcript (a Codex job's, one Claude Code
+    /// deleted) and never found one these probes missed.
     public static func sessionFile(id: UUID, worktree: String?, projectsRoot: URL = projectsRoot) -> URL? {
         guard let worktree else { return nil }
-        let file = projectsRoot.appendingPathComponent(projectDirectoryName(for: worktree))
-            .appendingPathComponent("\(id.uuidString.lowercased()).jsonl")
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        let resolved = URL(fileURLWithPath: worktree).resolvingSymlinksInPath().path
+        let name = "\(id.uuidString.lowercased()).jsonl"
+        return (resolved == worktree ? [worktree] : [worktree, resolved])
+            .map { projectsRoot.appendingPathComponent(projectDirectoryName(for: $0)).appendingPathComponent(name) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// Claude Code's folder for a working directory: its path with every character that is not

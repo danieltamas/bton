@@ -4,7 +4,7 @@ What changed in each release, newest first. Each entry is also that release's no
 
 ## Unreleased
 
-**No part of Bton searches every Claude Code project folder for a transcript any more.** 0.42.1 stopped the schedule rows doing it; the open Session view (every 2 seconds), the cost refresh of running jobs (every 30 seconds) and the graph-use count still did, for every job whose transcript is not in its worktree's folder: every Codex job, and every Claude job whose transcript Claude Code has deleted. Bton starts each agent in the job's worktree, so the transcript is in that folder or nowhere; the lookup now checks that one folder and stops.
+**No part of Bton searches every Claude Code project folder for a transcript any more.** 0.42.1 stopped the schedule rows doing it; the open Session view (every 2 seconds), the cost refresh of running jobs (every 30 seconds) and the graph-use count still did, for every job whose transcript is not in its worktree's folder: every Codex job, and every Claude job whose transcript Claude Code has deleted. Bton starts each agent in the job's worktree, so the lookup now checks that worktree's folder only, under the path as recorded and, for a clone reached through a symlink, as resolved, and stops.
 
 ## 0.42.1 (2026-11-28)
 

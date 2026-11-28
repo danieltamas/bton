@@ -35,6 +35,24 @@ struct SessionFileLookupAcceptanceTests {
         #expect(ClaudeSessions.sessionFile(id: id, worktree: nil, projectsRoot: directory) == nil)
     }
 
+    @Test func sessionLookupFindsTranscriptUnderResolvedSymlinkedWorktree() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let real = directory.appendingPathComponent("real-clone")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let link = directory.appendingPathComponent("linked-clone")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let root = directory.appendingPathComponent("projects")
+        let project = root.appendingPathComponent(ClaudeSessions.projectDirectoryName(for: real.resolvingSymlinksInPath().path))
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let id = UUID(uuidString: "ABCDEF12-1234-1234-1234-123456789ABC")!
+        let file = project.appendingPathComponent("\(id.uuidString.lowercased()).jsonl")
+        try Data().write(to: file)
+
+        let found = try #require(ClaudeSessions.sessionFile(id: id, worktree: link.path, projectsRoot: root))
+        #expect(found.resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
+    }
+
     // Behavior change: no search of the other project folders, which never found a transcript
     // the worktree's folder missed and cost a core on a Mac with thousands of them.
     @Test func sessionLookupDoesNotSearchOtherProjectFolders() throws {
