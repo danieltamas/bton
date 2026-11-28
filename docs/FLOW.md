@@ -187,8 +187,12 @@ All predicates of a move's `when` must hold. An empty `when` always holds.
   review: a Take it, a Give to, a handover after `stale.handOverHours`, or a person asking for a
   review on GitHub. With several such requests, the newest wins. That move adds the new request
   and removes no other one; a pending request of the same login is withdrawn and made again, so
-  GitHub dates it after the review. Bton reads the dates from the PR's last 100 review-request
-  events; a request it cannot date does not move a re-review. Use `reviewer` where the team reads
+  that GitHub records a new request event (if the second add fails twice, that person's request
+  is gone and the press reports the error). Bton reads the dates from the PR's last 100
+  review-request events; a request it cannot date does not move a re-review, so past 100 newer
+  events a moved re-review goes back to the reviewer who wrote the findings. The author's Bton
+  reads the PR again under its lease before it requests the rotation's pick, and writes nothing
+  once the PR has a counting review. Use `reviewer` where the team reads
   "assignee" as "owns the PR" rather than "reviews it".
 - `approver`: whoever wrote the latest counting review or decision on the PR, whatever its
   verdict; nobody while there is none. Made for the merge, where it differs from `reviewer` in two

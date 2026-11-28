@@ -284,8 +284,8 @@ public struct GitHubClient: Sendable {
             return try await addReviewer(login, repo: repo, number: number)
         }
         _ = try await gh(["pr", "edit", String(number), "--repo", repo, "--remove-reviewer", login])
-        // The withdrawal went through: one more try, so a failed add does not leave the person's
-        // request gone.
+        // The withdrawal went through: one more try, so a single failed add does not leave the
+        // person's request gone. Two failures do, and the error says so to the press.
         do {
             try await addReviewer(login, repo: repo, number: number)
         } catch {

@@ -45,7 +45,8 @@ struct CleanMergeEngineAcceptanceTests {
             let synced = await engine.tick()
             #expect(synced.problem == nil)
             #expect(synced.openPullRequests.first?.move?.name == "review")
-            #expect(synced.openPullRequests.first?.move?.owner == "teammate")
+            // A re-review: the approval's author owns it, not the request still standing.
+            #expect(synced.openPullRequests.first?.move?.owner == "reviewer")
             #expect(synced.jobs.isEmpty)
             #expect(log.all.filter { $0 == line }.count == 1)
             let listed = try #require(await engine.readLists())

@@ -378,7 +378,8 @@ public actor Engine {
                     await clearWorkLabels(read.pullRequests, repo: read.repo, leases: dispatcher.leases)
                     await stopStaleReviews(read.pullRequests, dispatcher: dispatcher)
                     if let flow = read.flow {
-                        await assignRotation(read.pullRequests, flow: flow, repo: read.repo.slug, me: read.viewer, dispatcher: dispatcher)
+                        await assignRotation(read.pullRequests, flow: flow, repo: read.repo.slug, clone: read.repo.clone,
+                                             me: read.viewer, dispatcher: dispatcher)
                         if read.repo.takesMoves, hold == nil {
                             // A service that went down since the probe holds the rest of this sync too.
                             hold = await autoTake(read.pullRequests, flow: flow, repo: read.repo.slug, me: read.viewer)
@@ -1116,7 +1117,8 @@ public actor Engine {
 
     /// The author's Bton writes the rotation's pick to GitHub, under the PR's lease, once: as the
     /// assignee for an `assignee` move, as the requested reviewer for a `reviewer` move.
-    private func assignRotation(_ pullRequests: [PullRequest], flow: Flow, repo: String, me: String, dispatcher: Dispatcher) async {
+    private func assignRotation(_ pullRequests: [PullRequest], flow: Flow, repo: String, clone: URL?, me: String,
+                                dispatcher: Dispatcher) async {
         for pr in pullRequests {
             guard let move = pr.move, move.ownerFromRotation, let owner = move.owner,
                   pr.author.caseInsensitiveCompare(me) == .orderedSame, let item = LeaseItem("pr-\(pr.number)"),
@@ -1128,6 +1130,17 @@ public actor Engine {
             let asReviewer = FlowEngine.ownerKind(for: pr, flow: flow) == "reviewer"
             do {
                 if asReviewer {
+                    // A counting review posted since the sync's read makes this a re-review, and a
+                    // request written now would take it from that reviewer: read the PR again.
+                    let fresh = try await github.openPullRequests(repo: repo, clone: clone).pullRequests
+                        .first { $0.number == pr.number }
+                    guard let fresh, !FlowEngine.isReReview(fresh, flow: flow),
+                          let now = FlowEngine.move(for: fresh, flow: flow), now.ownerFromRotation,
+                          now.owner?.caseInsensitiveCompare(owner) == .orderedSame else {
+                        log("\(repo)#\(pr.number): no rotation request for \(owner): the PR changed since the read")
+                        try? await dispatcher.leases.release(lease)
+                        continue
+                    }
                     try await github.addReviewer(owner, repo: repo, number: pr.number)
                     log("\(repo)#\(pr.number): requested review from \(owner) (rotation)")
                 } else {
