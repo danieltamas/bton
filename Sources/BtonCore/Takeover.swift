@@ -47,6 +47,9 @@ extension Engine {
         let wrote: String
         do {
             let fresh = try await takeable(repo: repo, number: number, from: owner, watched: watched)
+            // The sync chose a round-1 review, and a review plus a fix since then made it a re-review:
+            // that one stays with its reviewer unless a person moves it.
+            if !pressed, fresh.rereview { throw TakeError.changed }
             // A move taken onto a Mac whose services are down waits there for as long as they are: the
             // teammate keeps it, pressed or automatic. Probed last, right before the write.
             if let watched, let hold = await environmentHold(of: watched) { throw TakeError.held(hold) }

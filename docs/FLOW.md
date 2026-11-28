@@ -187,7 +187,7 @@ All predicates of a move's `when` must hold. An empty `when` always holds.
   review: a Take it, a Give to, a handover after `stale.handOverHours`, or a person asking for a
   review on GitHub. With several such requests, the newest wins. That move adds the new request
   and removes no other one; a pending request of the same login is withdrawn and made again, so
-  GitHub dates it after the review. Bton reads the dates from the PR's last 20 review-request
+  GitHub dates it after the review. Bton reads the dates from the PR's last 100 review-request
   events; a request it cannot date does not move a re-review. Use `reviewer` where the team reads
   "assignee" as "owns the PR" rather than "reviews it".
 - `approver`: whoever wrote the latest counting review or decision on the PR, whatever its

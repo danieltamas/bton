@@ -280,10 +280,17 @@ public struct GitHubClient: Sendable {
     /// withdrawn first, so GitHub dates the new one now.
     public func handReview(to login: String, requested: [String], rereview: Bool, repo: String, number: Int) async throws {
         guard rereview else { return try await requestReview(login, replacing: requested, repo: repo, number: number) }
-        if requested.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
-            _ = try await gh(["pr", "edit", String(number), "--repo", repo, "--remove-reviewer", login])
+        guard requested.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) else {
+            return try await addReviewer(login, repo: repo, number: number)
         }
-        try await addReviewer(login, repo: repo, number: number)
+        _ = try await gh(["pr", "edit", String(number), "--repo", repo, "--remove-reviewer", login])
+        // The withdrawal went through: one more try, so a failed add does not leave the person's
+        // request gone.
+        do {
+            try await addReviewer(login, repo: repo, number: number)
+        } catch {
+            try await addReviewer(login, repo: repo, number: number)
+        }
     }
 
     /// Makes `login` the PR's only requested reviewer, in one edit; assignees are not touched.
@@ -370,7 +377,7 @@ public struct GitHubClient: Sendable {
             labels(first: 100) { nodes { name } }
             assignees(first: 10) { nodes { login } }
             reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
-            reviewRequestEvents: timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
+            reviewRequestEvents: timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 100) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
             comments(last: 100) { nodes { author { login } authorAssociation body createdAt } }
             commits(last: 10) { nodes { commit { oid committedDate parents(first: 5) { nodes { oid } } } } }
             headCommit: commits(last: 1) { nodes { commit { statusCheckRollup { \(rollupFields) } } } }
