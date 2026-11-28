@@ -4,7 +4,7 @@ What changed in each release, newest first. Each entry is also that release's no
 
 ## Unreleased
 
-**Bton no longer burns a core after a launch looking for old schedule transcripts.** A schedule job's row names the PRs its agent worked on, read from the job's Claude transcript. After each launch Bton reads them again for every ended schedule job, 25 at a time, and where the transcript was not in the job's own project folder it looked in every folder under `~/.claude/projects`. On a Mac with 9,133 such folders and about 2,000 ended schedule jobs, a quarter of them with transcripts Claude Code had already deleted, that was minutes at 100% CPU and over 1 GB after the 0.42.0 update (2026-11-28). The wider search never found a transcript the job's own folder did not have, so the row now looks only there, as the engine has since 0.23.0.
+**Bton no longer burns a core after a launch looking for old schedule transcripts.** A schedule job's row names the PRs its agent worked on, read from the job's Claude transcript. After each launch Bton reads them again for every ended schedule job, 25 at a time, and where the transcript was not in the job's own project folder it looked in every folder under `~/.claude/projects`. On a Mac with 9,133 such folders and about 2,000 ended schedule jobs, a quarter of them with transcripts Claude Code had already deleted, that was minutes at 100% CPU and over 1 GB after the 0.42.0 update (2026-11-28). In a sample of 200 of those jobs, the wider search found no transcript the job's own folder did not have (146 there, 54 gone), so the row now looks only in the job's own folder, the one the engine has looked in first since 0.23.0.
 
 ## 0.42.0 (2026-11-28)
 
