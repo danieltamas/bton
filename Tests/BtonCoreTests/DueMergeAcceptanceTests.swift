@@ -39,7 +39,8 @@ struct DueMergeAcceptanceTests {
         let pr = MoveWaitFixture.pr()
         let flow = try MoveWaitFixture.flow(rules: [MoveWaitFixture.rule("merge", ["approved_current_head"], who: "reviewer")])
         let move = try #require(FlowEngine.move(for: pr, flow: flow))
-        #expect(move.owner == "teammate")
+        // An approval exists: its author owns the move, not the request still standing.
+        #expect(move.owner == "reviewer")
         let candidate = try #require(DispatchPlanner.mergeCandidate(pr, flow: flow, me: "OwNeR", repo: pr.repo))
         #expect(candidate.move.name == "merge")
         #expect(candidate.move.owner == "OwNeR")
@@ -80,7 +81,7 @@ struct MergeAskAcceptanceTests {
         let before = await engine.tick()
         #expect(before.jobs.isEmpty)
         #expect(before.openPullRequests.first?.move?.name == "merge")
-        #expect(before.openPullRequests.first?.move?.owner == (who == "author" ? "owner" : "teammate"))
+        #expect(before.openPullRequests.first?.move?.owner == (who == "author" ? "owner" : "reviewer"))
         try await engine.runNow(f.mergeKey)
         let after = await engine.tick()
         #expect(after.problem == nil)
