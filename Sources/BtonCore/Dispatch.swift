@@ -169,7 +169,7 @@ public enum DispatchPlanner {
               let kind = FlowEngine.ownerKind(for: pr, flow: flow), let since = Staleness.since(pr),
               let from = FlowEngine.move(for: pr, flow: flow)?.owner else { return nil }
         var mine = pr
-        if kind == "reviewer" { mine.requestedReviewers = [me] } else { mine.assignees = [me] }
+        if kind == "reviewer" { mine = FlowEngine.requesting(me, on: pr, flow: flow, now: now) } else { mine.assignees = [me] }
         var made = candidate(mine, move: move, rule: rule, flow: flow, me: me, repo: repo)
         made.requiredChecks = FlowEngine.requiredChecks(for: pr, flow: flow)
         made.handover = HandoverPlan(from: from, kind: kind, hours: Int(now.timeIntervalSince(since) / 3600))

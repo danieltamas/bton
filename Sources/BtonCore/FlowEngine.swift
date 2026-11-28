@@ -353,10 +353,28 @@ public enum FlowEngine {
         // GitHub refuses a review request to the PR's author: no dead button.
         if kind == "reviewer", pr.author.caseInsensitiveCompare(me) == .orderedSame { return nil }
         var taken = pr
-        if kind == "reviewer" { taken.requestedReviewers = [me] } else { taken.assignees = [me] }
+        if kind == "reviewer" { taken = requesting(me, on: pr, flow: flow) } else { taken.assignees = [me] }
         guard let after = move(for: taken, flow: flow), after.name == current.name, after.isMine(me),
               isDispatchable(after, pr: taken, flow: flow, me: me) else { return nil }
         return after
+    }
+
+    /// `pr` once `login` is asked for a review now, as `GitHub.handReview` writes it: the only
+    /// requested reviewer before the first counting review, one more request after it.
+    public static func requesting(_ login: String, on pr: PullRequest, flow: Flow, now: Date = .now) -> PullRequest {
+        var asked = pr
+        let others = isReReview(pr, flow: flow)
+            ? pr.requestedReviewers.filter { $0.caseInsensitiveCompare(login) != .orderedSame } : []
+        asked.requestedReviewers = others + [login]
+        asked.reviewRequestedAt[login.lowercased()] = now
+        return asked
+    }
+
+    /// A `reviewer` move after the PR's first counting review: its reviewer keeps it, and only a
+    /// review request newer than that review (Take it, Give to, a handover, a person) moves it.
+    /// The sync's own take never does.
+    public static func isReReview(_ pr: PullRequest, flow: Flow) -> Bool {
+        ownerKind(for: pr, flow: flow) == "reviewer" && latestReview(of: pr, flow: flow) != nil
     }
 
     /// Give to: the reviewers a PR of mine can be handed to, in the flow's order. Only a move a
@@ -386,10 +404,10 @@ public enum FlowEngine {
     public static func handoverMarker(head: String) -> String { "handover review@\(head.prefix(12))" }
 
     /// `author`, `assignee` (the first assignee; with `skippingAuthor`, the first who is not the
-    /// PR's author), `reviewer` (the first requested reviewer), each of the last two with the
-    /// rotation when nobody is left, `approver` (whoever wrote the
-    /// latest counting review or decision: GitHub ends a reviewer's request once they review, so
-    /// "merge, by whoever approved" cannot be said with `reviewer`), or a literal login.
+    /// PR's author), `reviewer` (who wrote the latest counting review, else the first requested
+    /// reviewer), each of the last two with the rotation when nobody is left, `approver` (whoever
+    /// wrote the latest counting review or decision: GitHub ends a reviewer's request once they
+    /// review, so "merge, by whoever approved" cannot be said with `reviewer`), or a literal login.
     static func resolve(_ who: String?, pr: PullRequest, flow: Flow,
                         skippingAuthor: Bool = false) -> (owner: String?, fromRotation: Bool) {
         switch who {
@@ -398,15 +416,33 @@ public enum FlowEngine {
         case "assignee":
             return pr.assignees.first { !skippingAuthor || $0.caseInsensitiveCompare(pr.author) != .orderedSame }
                 .map { ($0, false) } ?? rotation(for: pr, flow: flow)
-        case "reviewer": return pr.requestedReviewers.first.map { ($0, false) } ?? rotation(for: pr, flow: flow)
+        case "reviewer":
+            // GitHub ends a reviewer's request when Bton files their review, so after round 1 the
+            // requested reviewers no longer say who wrote the findings the re-review checks: only
+            // a request made after that review does, the newest one first.
+            if let review = latestReview(of: pr, flow: flow) {
+                let askedAt = { (login: String) in pr.reviewRequestedAt[login.lowercased()] ?? .distantPast }
+                let newer = pr.requestedReviewers.filter { askedAt($0) > review.createdAt }
+                return (newer.max { askedAt($0) < askedAt($1) } ?? review.author, false)
+            }
+            return pr.requestedReviewers.first.map { ($0, false) } ?? rotation(for: pr, flow: flow)
         case "approver": return (reviews(of: pr, flow: flow).last?.author, false)
         case let login?: return (login, false)
         }
     }
 
-    /// `reviewers` without the author, indexed by the PR number: the same pick on every Mac. A
-    /// submitted GitHub review (Bton files one with each review comment) ends that user's request,
-    /// so a `reviewer` move comes back here for its next round.
+    /// The PR's latest counting review by someone other than its author: a decision rules on a
+    /// review and owns no round, and a review by the author (a tier that counts one) never hands
+    /// the author a review.
+    static func latestReview(of pr: PullRequest, flow: Flow) -> Review? {
+        let decision = flow.decision?.heading
+        return reviews(of: pr, flow: flow).last { review in
+            review.heading != decision && review.author.map { $0.caseInsensitiveCompare(pr.author) != .orderedSame } ?? false
+        }
+    }
+
+    /// `reviewers` without the author, indexed by the PR number: the same pick on every Mac, for
+    /// a `reviewer` move before its first counting review.
     private static func rotation(for pr: PullRequest, flow: Flow) -> (owner: String?, fromRotation: Bool) {
         let pool = (flow.reviewers ?? []).filter { $0.caseInsensitiveCompare(pr.author) != .orderedSame }
         guard !pool.isEmpty else { return (nil, false) }

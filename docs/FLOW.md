@@ -174,19 +174,25 @@ All predicates of a move's `when` must hold. An empty `when` always holds.
   length. Every Mac computes the same pick. The author's Bton assigns that login on GitHub, once
   per PR; an assignee a person sets is never replaced. With no `reviewers` (or none left after
   removing the author) the owner is "unassigned" and the move is never dispatched.
-- `reviewer`: the PR's first requested reviewer (GitHub's "Reviewers" field; team requests are
-  ignored), with the same rotation when nobody is requested. The author's Bton requests the pick's
-  review on GitHub, once per PR; a request a person made is never replaced, and the assignee field
-  is never touched. GitHub ends a user's request when they submit a review, and Bton files a GitHub
-  review with every review comment, so after each round the request is gone and the move returns
-  to the rotation's pick: the same login when the pick reviewed, the rotation's rather than the
-  taker's after a Take it. A person who wants the next round too requests their own review again
-  on GitHub. Use `reviewer` where the team reads "assignee" as "owns the PR" rather than "reviews
-  it".
+- `reviewer`: before the PR's first counting review, its first requested reviewer (GitHub's
+  "Reviewers" field; team requests are ignored), with the same rotation when nobody is requested.
+  The author's Bton requests the pick's review on GitHub, once per PR; a request a person made is
+  never replaced, and the assignee field is never touched. From the first counting review on, the
+  move is a **re-review** and belongs to whoever wrote the latest counting review (not a decision,
+  and never the PR's author, whose own reviews a `quick fix`-like tier may count): the reviewer
+  who wrote the findings checks the `## Fixed:` or the push that answers them. GitHub ends a
+  user's request when they submit a review, and Bton files a GitHub review with every review
+  comment, so the requests still standing after a round are older ones and say nothing of who
+  reviewed. A re-review moves to someone else only through a review request made after that
+  review: a Take it, a Give to, a handover after `stale.handOverHours`, or a person asking for a
+  review on GitHub. With several such requests, the newest wins. That move adds the new request
+  and removes no other one; a pending request of the same login is withdrawn and made again, so
+  GitHub dates it after the review. Bton reads the dates from the PR's last 20 review-request
+  events; a request it cannot date does not move a re-review. Use `reviewer` where the team reads
+  "assignee" as "owns the PR" rather than "reviews it".
 - `approver`: whoever wrote the latest counting review or decision on the PR, whatever its
-  verdict; nobody while there is none. Made for the merge: GitHub ends a reviewer's request the
-  moment they submit a review, so a `reviewer` merge move falls back to the rotation right after
-  the approval, which is the pick's Mac, not the approver's. With `"move": "merge",
+  verdict; nobody while there is none. Made for the merge, where it differs from `reviewer` in two
+  ways: it follows a decision too, and no review request moves it. With `"move": "merge",
   "when": ["approved_current_head"], "who": "approver"` the approval and the merge are one
   person's, on every Mac, as "merge on approve, by whoever approved" says. Never taken: Take it
   changes an assignment, and an approval is nobody's to reassign.
@@ -208,14 +214,16 @@ move the value into `who` and drop `owner`.
 by someone else (or by nobody), can be taken from its row: under the PR's lease, and only if a
 fresh read still shows the owner the row showed, Bton makes this Mac's login the PR's only assignee
 (`assignee`) or only requested reviewer (`reviewer`, where the row's button reads "Review here";
-never offered to the PR's author, whose review GitHub refuses to request) on GitHub and starts the
+never offered to the PR's author, whose review GitHub refuses to request; on a re-review it adds
+this Mac's request and leaves the others, as `reviewer` above says) on GitHub and starts the
 move here. Every Mac then reads the move as this one's; a teammate's Bton that read the
 PR just before and is already starting the move may still run it first, and then this Mac's start
 finds the move done. A repo with **Take teammates' moves automatically** on (Settings > Repos, needs
 "Start the flow's moves"; `takeMoves` in the config) does this on its own each sync for every move Take it could take, at most two PRs a sync,
-once per PR, owner, move and head, and without `BTON_PRESSED`. It is not offered when the move
-would then be one the author can't clear, nor for an `author` or named move, which no assignment
-changes.
+once per PR, owner, move and head, and without `BTON_PRESSED`. It never takes a `reviewer`
+re-review, which stays with the reviewer who wrote the findings until a person moves it. It is not
+offered when the move would then be one the author can't clear, nor for an `author` or named move,
+which no assignment changes.
 
 A move whose `when` has `no_review_or_response_newer`, on a tier where every `reviews` entry has
 `"notByAuthor": true`, can't be cleared by the PR's author. When its `who` is `assignee` and the

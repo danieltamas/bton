@@ -33,7 +33,8 @@ extension Dispatcher {
             // now: it must outlast the two writes too.
             guard lease.isLive(at: .now + 60) else { return "the lease ran out" }
             if plan.kind == "reviewer" {
-                try await github.requestReview(me, replacing: fresh.requestedReviewers, repo: repo, number: number)
+                try await github.handReview(to: me, requested: fresh.requestedReviewers,
+                                            rereview: FlowEngine.isReReview(fresh, flow: flow), repo: repo, number: number)
             } else {
                 try await github.assign(me, replacing: fresh.assignees, repo: repo, number: number)
             }

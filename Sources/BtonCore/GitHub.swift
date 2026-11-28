@@ -274,6 +274,18 @@ public struct GitHubClient: Sendable {
         _ = try await gh(["pr", "edit", String(number), "--repo", repo, "--add-reviewer", login])
     }
 
+    /// Makes `login` the owner of a `reviewer` move. Before the PR's first counting review: its
+    /// only requested reviewer. After it: a request newer than that review, which is what moves a
+    /// re-review, so the other requests stay; a request of `login` still pending from before is
+    /// withdrawn first, so GitHub dates the new one now.
+    public func handReview(to login: String, requested: [String], rereview: Bool, repo: String, number: Int) async throws {
+        guard rereview else { return try await requestReview(login, replacing: requested, repo: repo, number: number) }
+        if requested.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+            _ = try await gh(["pr", "edit", String(number), "--repo", repo, "--remove-reviewer", login])
+        }
+        try await addReviewer(login, repo: repo, number: number)
+    }
+
     /// Makes `login` the PR's only requested reviewer, in one edit; assignees are not touched.
     public func requestReview(_ login: String, replacing others: [String], repo: String, number: Int) async throws {
         let removed = others.filter { $0.caseInsensitiveCompare(login) != .orderedSame }
@@ -358,6 +370,7 @@ public struct GitHubClient: Sendable {
             labels(first: 100) { nodes { name } }
             assignees(first: 10) { nodes { login } }
             reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
+            reviewRequestEvents: timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }
             comments(last: 100) { nodes { author { login } authorAssociation body createdAt } }
             commits(last: 10) { nodes { commit { oid committedDate parents(first: 5) { nodes { oid } } } } }
             headCommit: commits(last: 1) { nodes { commit { statusCheckRollup { \(rollupFields) } } } }
@@ -465,6 +478,7 @@ public struct GitHubClient: Sendable {
             let baseRef: BaseRef?
             let author: Author?, labels: Nodes<Name>, assignees: Nodes<Author>, comments: Nodes<Comment>
             let reviewRequests: Nodes<ReviewRequest>?
+            let reviewRequestEvents: Nodes<ReviewRequestEvent>?
             let commits: Nodes<CommitNode>?
             let headCommit: Nodes<HeadCommit>?
             let files: Files?
@@ -477,6 +491,7 @@ public struct GitHubClient: Sendable {
         struct Files: Decodable { let totalCount: Int; let nodes: [Path] }
         /// A team's request decodes as a reviewer without a login.
         struct ReviewRequest: Decodable { let requestedReviewer: TeamOrUser? }
+        struct ReviewRequestEvent: Decodable { let createdAt: Date?; let requestedReviewer: TeamOrUser? }
         struct TeamOrUser: Decodable { let login: String? }
         struct Path: Decodable { let path: String }
         struct CommitNode: Decodable {
@@ -532,6 +547,10 @@ public struct GitHubClient: Sendable {
                         updatedAt: row.updatedAt)
             pr.createdAt = row.createdAt
             pr.requestedReviewers = row.reviewRequests?.nodes.compactMap(\.requestedReviewer?.login) ?? []
+            for event in row.reviewRequestEvents?.nodes ?? [] {
+                guard let login = event.requestedReviewer?.login?.lowercased(), let at = event.createdAt else { continue }
+                pr.reviewRequestedAt[login] = max(at, pr.reviewRequestedAt[login] ?? at)
+            }
             pr.headCommittedAt = row.commits?.nodes.last?.commit.committedDate
             pr.mergeOnlyAncestors = Self.mergeOnlyAncestors(of: row.headRefOid, in: row.commits?.nodes.map(\.commit) ?? [])
             pr.baseSha = row.baseRef?.target?.oid

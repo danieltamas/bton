@@ -19,9 +19,9 @@ public enum TakeError: Error, Equatable, LocalizedError {
 }
 
 extension Engine {
-    /// Take it: makes me the PR's only assignee (an `assignee` move) or only requested reviewer (a
-    /// `reviewer` move) on GitHub, under its lease, so every Mac reads the move as mine, and puts it
-    /// first in line. Checked against a fresh read of the owner the row showed.
+    /// Take it: makes me the PR's only assignee (an `assignee` move) or the reviewer GitHub says
+    /// owns a `reviewer` move (`GitHub.handReview`), under its lease, so every Mac reads the move
+    /// as mine, and puts it first in line. Checked against a fresh read of the owner the row showed.
     /// `pressed`: a person asked for it; the sync's own take leaves the checks' `BTON_PRESSED` unset.
     public func take(repo: String, number: Int, from owner: String?, pressed: Bool = true) async throws -> Move {
         let config = try BtonConfig.loadOrCreate(home: home)
@@ -54,7 +54,8 @@ extension Engine {
             // it must outlast the assign too.
             guard held.isLive(at: .now + 60) else { throw TakeError.busy }
             if fresh.kind == "reviewer" {
-                try await github.requestReview(me, replacing: fresh.pr.requestedReviewers, repo: repo, number: number)
+                try await github.handReview(to: me, requested: fresh.pr.requestedReviewers, rereview: fresh.rereview,
+                                            repo: repo, number: number)
             } else {
                 try await github.assign(me, replacing: fresh.pr.assignees, repo: repo, number: number)
             }
@@ -73,7 +74,7 @@ extension Engine {
     /// The open PR, its move once taken, the field that owns it and my login, while the PR's move
     /// still has the owner the row showed and is one I can take.
     private func takeable(repo: String, number: Int, from owner: String?,
-                          watched: WatchedRepo?) async throws -> (me: String, pr: PullRequest, move: Move, kind: String) {
+                          watched: WatchedRepo?) async throws -> (me: String, pr: PullRequest, move: Move, kind: String, rereview: Bool) {
         let flow = Flow.load(try await github.flowFile(repo: repo, branch: watched?.branch)).flow
         let read = try await github.openPullRequests(repo: repo, clone: watched?.clone)
         guard let flow, let pr = read.pullRequests.first(where: { $0.number == number }),
@@ -82,14 +83,14 @@ extension Engine {
               let taken = FlowEngine.takeover(of: pr, flow: flow, me: read.viewer),
               let kind = FlowEngine.ownerKind(for: pr, flow: flow)
         else { throw TakeError.changed }
-        return (read.viewer, pr, taken, kind)
+        return (read.viewer, pr, taken, kind, FlowEngine.isReReview(pr, flow: flow))
     }
 }
 
 extension Engine {
     /// Give to: hands a PR of mine to `login`, one of the flow's reviewers, by making them the PR's
-    /// only assignee (an `assignee` move) or only requested reviewer (a `reviewer` move) on GitHub,
-    /// under its lease. No comment: the assignment is the message. Checked against a fresh read.
+    /// only assignee (an `assignee` move) or the reviewer GitHub says owns a `reviewer` move
+    /// (`GitHub.handReview`), under its lease. No comment: the assignment is the message. Checked against a fresh read.
     public func give(repo: String, number: Int, to login: String) async throws {
         let config = try BtonConfig.loadOrCreate(home: home)
         let watched = config.repos.first { $0.slug.caseInsensitiveCompare(repo) == .orderedSame }
@@ -110,7 +111,8 @@ extension Engine {
             let fresh = try await givable(repo: repo, number: number, to: login, watched: watched)
             guard held.isLive(at: .now + 60) else { throw TakeError.busy }
             if fresh.kind == "reviewer" {
-                try await github.requestReview(login, replacing: fresh.pr.requestedReviewers, repo: repo, number: number)
+                try await github.handReview(to: login, requested: fresh.pr.requestedReviewers, rereview: fresh.rereview,
+                                            repo: repo, number: number)
             } else {
                 try await github.assign(login, replacing: fresh.pr.assignees, repo: repo, number: number)
             }
@@ -124,14 +126,14 @@ extension Engine {
 
     /// The open PR, the field that owns its move and my login, while `login` is still one it can go to.
     private func givable(repo: String, number: Int, to login: String,
-                         watched: WatchedRepo?) async throws -> (me: String, pr: PullRequest, kind: String) {
+                         watched: WatchedRepo?) async throws -> (me: String, pr: PullRequest, kind: String, rereview: Bool) {
         let flow = Flow.load(try await github.flowFile(repo: repo, branch: watched?.branch)).flow
         let read = try await github.openPullRequests(repo: repo, clone: watched?.clone)
         guard let flow, let pr = read.pullRequests.first(where: { $0.number == number }),
               FlowEngine.giveTargets(for: pr, flow: flow, me: read.viewer).contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }),
               let kind = FlowEngine.ownerKind(for: pr, flow: flow)
         else { throw TakeError.changed }
-        return (read.viewer, pr, kind)
+        return (read.viewer, pr, kind, FlowEngine.isReReview(pr, flow: flow))
     }
 }
 
@@ -140,9 +142,12 @@ extension Engine {
     static let autoTakeLimit = 2
 
     /// The PRs whose move Take it could take, not yet tried at their owner, move and head.
+    /// A re-review is never among them: it stays with the reviewer who wrote the findings until a
+    /// person moves it.
     static func autoTakeable(_ pullRequests: [PullRequest], flow: Flow, me: String, repo: String, tried: Set<String>) -> [PullRequest] {
         pullRequests.filter { pr in
-            FlowEngine.takeover(of: pr, flow: flow, me: me) != nil && !tried.contains(autoTakeKey(pr, repo: repo))
+            !FlowEngine.isReReview(pr, flow: flow) && FlowEngine.takeover(of: pr, flow: flow, me: me) != nil
+                && !tried.contains(autoTakeKey(pr, repo: repo))
         }
     }
 

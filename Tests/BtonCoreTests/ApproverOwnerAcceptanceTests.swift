@@ -80,7 +80,8 @@ struct ApproverOwnerAcceptanceTests {
     }
 
     @Test func automaticTakeRetriesWhenReviewBecomesMergeAtSameOwnerAndHead() throws {
-        let flow = try ApproverFixture.flow(who: "reviewer")
+        // `assignee`: a `reviewer` merge belongs to its approver, so the rotation never owns it.
+        let flow = try ApproverFixture.flow(who: "assignee")
         var review = ApproverFixture.pr()
         review.move = Move(name: "review", owner: "VladNegrean14", ownerFromRotation: true,
                            tier: "feature", hasDispatch: true)

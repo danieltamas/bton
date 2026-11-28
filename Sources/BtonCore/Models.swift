@@ -22,6 +22,9 @@ public struct PullRequest: Identifiable, Hashable, Sendable {
     /// The users GitHub shows as requested reviewers, in GitHub's order (teams are left out).
     /// A move with `who: reviewer` is owned through this field, never through `assignees`.
     public var requestedReviewers: [String] = []
+    /// When each login was last asked for a review, by lowercased login, from the PR's latest
+    /// review-request events: a request newer than the latest counting review moves a re-review.
+    public var reviewRequestedAt: [String: Date] = [:]
     /// Oldest first, without Bton's own comments.
     public var comments: [PullRequestComment]
     public let updatedAt: Date
