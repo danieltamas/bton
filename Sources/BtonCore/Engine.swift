@@ -1134,9 +1134,12 @@ public actor Engine {
                     // request written now would take it from that reviewer: read the PR again.
                     let fresh = try await github.openPullRequests(repo: repo, clone: clone).pullRequests
                         .first { $0.number == pr.number }
-                    guard let fresh, !FlowEngine.isReReview(fresh, flow: flow),
+                    guard let fresh, FlowEngine.ownerKind(for: fresh, flow: flow) == "reviewer",
+                          !FlowEngine.isReReview(fresh, flow: flow),
                           let now = FlowEngine.move(for: fresh, flow: flow), now.ownerFromRotation,
                           now.owner?.caseInsensitiveCompare(owner) == .orderedSame else {
+                        // Not done, so a later sync that finds it due again (a draft made ready) writes it.
+                        assigned.remove("\(repo)#\(pr.number)")
                         log("\(repo)#\(pr.number): no rotation request for \(owner): the PR changed since the read")
                         try? await dispatcher.leases.release(lease)
                         continue
