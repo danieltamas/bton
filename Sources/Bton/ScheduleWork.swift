@@ -19,15 +19,18 @@ final class ScheduleWork {
         let running = schedules.filter { $0.status == .running }.map { ($0.id, $0.worktree) }
         let ended = schedules.filter { $0.status != .running && worked[$0.id] == nil }.prefix(25).map { ($0.id, $0.worktree) }
         guard !running.isEmpty || !current.isEmpty || !ended.isEmpty else { return }
+        // The job's own project folder only: the search of every folder Claude Code ever opened
+        // (9,133 on one Mac) found no transcript there that the probe missed, and ran once per
+        // gone transcript of ~2,000 ended jobs after every launch, a core for minutes.
         let (now, done) = await Task.detached {
             let now = Dictionary(uniqueKeysWithValues: running.compactMap { id, worktree in
-                ClaudeSessions.sessionFile(id: id, worktree: worktree).flatMap { SessionTranscript.currentPullRequest(ofSessionFile: $0) }.map { (id, $0) }
+                ClaudeSessions.sessionFile(id: id, worktree: worktree, searching: false).flatMap { SessionTranscript.currentPullRequest(ofSessionFile: $0) }.map { (id, $0) }
             })
             // A running job's file may not be there yet: it is read again on the next pass. An
             // ended job's never comes (a codex agent, a transcript gone): it is recorded as none,
             // or the same lookups would run again every pass, for good.
             let done = Dictionary(uniqueKeysWithValues: ended.map { id, worktree in
-                (id, ClaudeSessions.sessionFile(id: id, worktree: worktree).map(SessionTranscript.pullRequests(ofSessionFile:)) ?? [])
+                (id, ClaudeSessions.sessionFile(id: id, worktree: worktree, searching: false).map(SessionTranscript.pullRequests(ofSessionFile:)) ?? [])
             })
             return (now, done)
         }.value
