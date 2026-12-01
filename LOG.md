@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**Bton no longer keeps the shell's Xcode setting.** `open` hands an app the environment of the shell that runs it, so a Bton installed from a shell with `DEVELOPER_DIR` set ran every git with that Xcode. Once that Xcode moved, every git failed with "missing DEVELOPER_DIR path": no lease was held, so agents waited minutes to start, and the footer said the repos needed you. Bton now drops `DEVELOPER_DIR`, `SDKROOT` and `TOOLCHAINS` as it starts, so it finds its own Xcode as when opened from Finder, however it was launched: by the installer, by an update, or by Restart.
+
 ## 0.43.0 (2026-12-01)
 
 **A flaky label only for a check that failed, and only where you want it (#4).** Bton read any finished check that was not a success as red, so a CodeQL run read as neutral while it uploaded and green a minute later was a flake: one shared repo got `flaky:CodeQL` on 15 PRs in a day, and no CodeQL run had failed. Only a check that failed on its own (failure, error, timed out, startup failure) and then passed on the same commit is a flake now; cancelled, neutral, skipped and stale reads are not, on a sync's read or after Bton's re-run. The label is a choice per repo, "Label flaky checks on PRs" in Settings > Repos (`flakeLabels` in the config): on by default for the repo's owner, off for a teammate, since every teammate's Bton writes it under their own login. Off, the flake is still noted on this Mac and told to the fix move. A check's red or green for a merge is unchanged.

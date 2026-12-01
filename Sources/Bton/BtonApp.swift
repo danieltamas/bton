@@ -17,6 +17,11 @@ struct BtonApp: App {
             }
             exit(0)
         }
+        // `open` from a shell hands Bton that shell's toolchain setting, and every git Bton runs
+        // inherits it: a release shell's DEVELOPER_DIR failed them all once that Xcode moved
+        // (v0.43.0). Dropped before anything runs, so Bton finds its own toolchain as from Finder,
+        // whichever way it was launched (installer, an update's old installer, Restart).
+        for name in ["DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"] { unsetenv(name) }
         let store = AppStore()
         store.start()
         LoginItem.registerOnce()
