@@ -331,12 +331,14 @@ private struct SecondReviewerFixture {
         let result = try await ProcessRunner().run("/usr/bin/git", ["-C", base.clone.path, "rev-parse", "HEAD"], timeout: .seconds(120))
         try #require(result.status == 0)
         let head = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        try ReviewCommentsFixture.write([], root: root)
         // NUL-delimited arguments and an empty argument between calls preserve spaces, quotes,
         // shell syntax and newlines, unlike the shared fixture's human-readable $* log. The PR
         // stays at its head: the read before the post sees it unchanged.
         let handler = """
         printf '%s\\0' "$@" >> "$(dirname "$0")/mirror-argv"
         printf '\\0' >> "$(dirname "$0")/mirror-argv"
+        \(ReviewCommentsFixture.handler)
         if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
           printf '%s\\n' '{"headRefOid":"\(head)","state":"OPEN"}'
           exit 0

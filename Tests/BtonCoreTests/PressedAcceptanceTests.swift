@@ -251,10 +251,13 @@ private struct PressedFixture {
             try BtonConfig(repos: [watched], pollSeconds: 60, maxAgents: 2,
                 agents: ["synthetic": AgentTemplate(argv: agent)], schedules: []).save(to: home.configURL)
             try PriceList(models: [:], updatedAt: .now).save(home: home)
+            try ReviewCommentsFixture.write([], root: root)
+            try ReviewCommentsFixture.write([], root: root, number: 8)
             let script = """
             #!/bin/sh
             set -eu
             cd "${0%/*}"
+            \(ReviewCommentsFixture.handler)
             if [ "$1" = pr ] && [ "$2" = view ]; then
               echo '{"headRefOid":"\(head)","state":"OPEN"}'; exit 0
             fi

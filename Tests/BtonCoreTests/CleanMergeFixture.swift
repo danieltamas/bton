@@ -74,6 +74,7 @@ struct CleanMergeFixture {
             try f.page([f.node()])
             try write(root, "gh", """
             #!/bin/sh
+            \(ReviewCommentsFixture.handler)
             if [ "$1" = api ] && [ "$2" = graphql ]; then
               cat "$(dirname "$0")/page.json"; exit 0
             fi
@@ -112,6 +113,11 @@ struct CleanMergeFixture {
 
     func page(_ nodes: [[String: Any]]) throws {
         try Self.payload(nodes).write(to: root.appendingPathComponent("page.json"))
+        for node in nodes {
+            let number = try #require(node["number"] as? Int)
+            let comments = (node["comments"] as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
+            try ReviewCommentsFixture.data(nodes: comments).write(to: root.appendingPathComponent("comments-\(number).json"))
+        }
     }
 
     func read(_ client: GitHubClient? = nil) async throws -> PullRequest {

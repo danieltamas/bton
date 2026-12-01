@@ -197,14 +197,17 @@ struct CheckTimeFixture {
             try #require(pushed.status == 0, "PR ref setup: \(pushed.stderr)")
             let head = try await runner.run("/usr/bin/git", ["-C", base.clone.path, "rev-parse", "HEAD"], timeout: .seconds(20))
             try #require(head.status == 0)
-            let pr = PullRequest(repo: base.leases.repo, number: 7, title: "Synthetic PR", author: "owner",
+            var pr = PullRequest(repo: base.leases.repo, number: 7, title: "Synthetic PR", author: "owner",
                 authorAssociation: "OWNER", url: URL(string: "https://example.invalid/pr/7")!,
                 headSha: String(decoding: head.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
                 headRef: "feature", baseRef: "main", body: "", isDraft: false,
-                labels: [], assignees: [], comments: [], updatedAt: .now)
+                labels: [], assignees: [], comments: [], updatedAt: .distantPast)
+            pr.comments = ReviewCommentsFixture.approval(head: pr.headSha)
+            try ReviewCommentsFixture.write(pr.comments, root: base.leases.root)
             let gh = base.leases.root.appendingPathComponent("gh")
             let script = """
             #!/bin/sh
+            \(ReviewCommentsFixture.handler)
             if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
               printf '%s\\n' '{"headRefOid":"\(pr.headSha)","state":"OPEN"}'
             fi
@@ -227,7 +230,8 @@ struct CheckTimeFixture {
         let move = agentMove ? "fix" : "merge"
         let object: [String: Any] = ["version": 1, "base": "main",
             "tier": ["marker": "Tier:", "values": ["feature"], "default": "feature"],
-            "reviews": [String: String](), "fixed": "Fixed:", "moves": [], "dispatch": [:],
+            "reviews": ["feature": [["heading": "## Review:", "notByAuthor": true]]], "fixed": "Fixed:",
+            "moves": [["move": "merge", "when": ["approved_current_head"], "who": "author"]], "dispatch": [:],
             "checks": ["beforeSession": agentMove ? checks : [["/usr/bin/false"]],
                        "beforeMerge": agentMove ? [["/usr/bin/false"]] : checks]]
         let flow = try JSONDecoder().decode(Flow.self, from: JSONSerialization.data(withJSONObject: object))

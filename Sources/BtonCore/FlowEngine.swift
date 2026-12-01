@@ -122,21 +122,47 @@ public enum FlowEngine {
 
     /// The PR's counting reviews for its tier, and its decisions, oldest first.
     public static func reviews(of pr: PullRequest, flow: Flow) -> [Review] {
-        let counting = flow.reviews[tier(of: pr, rule: flow.tier)] ?? []
-        return pr.comments.filter(isTrusted).compactMap { comment in
-            if let decision = flow.decision, let author = comment.author,
-               decision.by.contains(where: { $0.caseInsensitiveCompare(author) == .orderedSame }),
-               let parsed = review(fromFirstLine: firstLine(of: comment.body), headings: [decision.heading]) {
+        reviews(in: pr.comments, rules: ReviewRules(pr: pr, flow: flow))
+    }
+
+    /// `comments`' counting reviews and decisions under `rules`, oldest first: a sync's read or a
+    /// live one right before a post judge them alike.
+    static func reviews(in comments: [PullRequestComment], rules: ReviewRules) -> [Review] {
+        comments.filter(isTrusted).compactMap { comment in
+            if let decision = rules.decisionHeading, let author = comment.author,
+               rules.decisionBy.contains(where: { $0.caseInsensitiveCompare(author) == .orderedSame }),
+               let parsed = review(fromFirstLine: firstLine(of: comment.body), headings: [decision]) {
                 return Review(heading: parsed.heading, verdict: parsed.verdict, head: parsed.head,
                               author: author, createdAt: comment.createdAt)
             }
-            guard let parsed = review(fromFirstLine: firstLine(of: comment.body), headings: counting.map(\.heading)),
-                  let entry = counting.first(where: { $0.heading == parsed.heading }) else { return nil }
+            guard let parsed = review(fromFirstLine: firstLine(of: comment.body), headings: rules.counting.map(\.heading)),
+                  let entry = rules.counting.first(where: { $0.heading == parsed.heading }) else { return nil }
             // An unknown author (a deleted account) can't be shown not to be the PR's.
-            if entry.notByAuthor, comment.author.map({ $0.caseInsensitiveCompare(pr.author) == .orderedSame }) ?? true { return nil }
+            if entry.notByAuthor, comment.author.map({ $0.caseInsensitiveCompare(rules.author) == .orderedSame }) ?? true { return nil }
             return Review(heading: parsed.heading, verdict: parsed.verdict, head: parsed.head,
                           author: comment.author, createdAt: comment.createdAt)
         }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// When a trusted comment last said the findings are fixed.
+    static func latestFixed(in comments: [PullRequestComment], fixed: String) -> Date? {
+        comments.filter { isTrusted($0) && firstLine(of: $0.body).hasPrefix(fixed) }.map(\.createdAt).max()
+    }
+
+    /// The newest changes or blocked that still stands against an approve: each reviewer's latest
+    /// review, a rejection of this head (`countsForHead`), with no `fixed` and no approving decision
+    /// after it. One approve never overrules another reviewer's findings (bton #5: kazu #968
+    /// merged over two blocking findings). `except` leaves out the reviewer about to post.
+    static func standingRejection(in reviews: [Review], fixedAt: Date?, decisionHeading: String?, except: String? = nil,
+                                  countsForHead: (Review) -> Bool) -> Review? {
+        let cleared = ([fixedAt] + reviews.filter { $0.heading == decisionHeading && $0.verdict == .approve }.map(\.createdAt))
+            .compactMap { $0 }.max()
+        var latestByAuthor: [String: Review] = [:]
+        for review in reviews where review.heading != decisionHeading { latestByAuthor[review.author?.lowercased() ?? ""] = review }
+        if let except { latestByAuthor[except.lowercased()] = nil }
+        return latestByAuthor.values.filter { review in
+            review.verdict != .approve && countsForHead(review) && cleared.map { review.createdAt > $0 } ?? true
+        }.max { $0.createdAt < $1.createdAt }
     }
 
     /// The PR's review round for me: the newest counting review or decision by someone else, as
@@ -217,6 +243,13 @@ public enum FlowEngine {
         }
         let who = rule.who.value(for: tier)
         var (owner, fromRotation) = resolve(who, pr: pr, flow: flow)
+        // A person's `hold` label stops a merge however approved the PR is (bton #5: a teammate
+        // asked to hold kazu #968 three minutes before Bton merged it). The row says so, and
+        // removing the label lets the merge run.
+        if rule.when.contains("approved_current_head"), pr.labels.contains(where: { $0.caseInsensitiveCompare(holdLabel) == .orderedSame }) {
+            return Move(name: holdLabel, owner: owner, ownerFromRotation: fromRotation, tier: tier, hasDispatch: false,
+                        labels: [holdLabel], tierReason: verdict.reason)
+        }
         // A review the tier never counts from the author is not the author's to hold: an author
         // in the Assignees field passes it to the next assignee, else the rotation's pick (lexito
         // #956 sat on its author). With nobody else to take it, it stays flagged on the author.
@@ -241,6 +274,8 @@ public enum FlowEngine {
     }
 
     static let reviewMove = "review"
+    /// The label that holds an approved PR's merge until a person removes it.
+    public static let holdLabel = "hold"
 
     /// The head's checks still running, in GitHub's order, then the checks the flow's
     /// `checks_green:` predicates name that the head has none of: a workflow GitHub has queued but
@@ -420,7 +455,7 @@ public enum FlowEngine {
             // GitHub ends a reviewer's request when Bton files their review, so after round 1 the
             // requested reviewers no longer say who wrote the findings the re-review checks: only
             // a request made after that review does, the newest one first.
-            if let review = latestReview(of: pr, flow: flow) {
+            if let review = findingsOwner(of: pr, flow: flow) ?? latestReview(of: pr, flow: flow) {
                 let askedAt = { (login: String) in pr.reviewRequestedAt[login.lowercased()] ?? .distantPast }
                 let newer = pr.requestedReviewers.filter { askedAt($0) > review.createdAt }
                 return (newer.max { askedAt($0) < askedAt($1) } ?? review.author, false)
@@ -429,6 +464,15 @@ public enum FlowEngine {
         case "approver": return (reviews(of: pr, flow: flow).last?.author, false)
         case let login?: return (login, false)
         }
+    }
+
+    /// The rejection of the head its own author has not approved since, nor a decision: a `fixed`
+    /// sends it back to that reviewer, never to whoever approved over it (bton #5).
+    static func findingsOwner(of pr: PullRequest, flow: Flow) -> Review? {
+        let facts = Facts(pr: pr, flow: flow, reviews: reviews(of: pr, flow: flow))
+        return standingRejection(in: facts.reviews, fixedAt: nil, decisionHeading: flow.decision?.heading,
+                                 countsForHead: facts.countsForHead)
+            .flatMap { $0.author?.caseInsensitiveCompare(pr.author) == .orderedSame ? nil : $0 }
     }
 
     /// The PR's latest counting review by someone other than its author: a decision rules on a
@@ -474,8 +518,11 @@ public enum FlowEngine {
             return reviews.filter { review in review.heading != heading && decided.map { review.createdAt > $0 } ?? true }
         }
 
-        var latestFixed: Date? {
-            pr.comments.filter { isTrusted($0) && firstLine(of: $0.body).hasPrefix(flow.fixed) }.map(\.createdAt).max()
+        var latestFixed: Date? { FlowEngine.latestFixed(in: pr.comments, fixed: flow.fixed) }
+
+        var standingRejection: Review? {
+            FlowEngine.standingRejection(in: reviews, fixedAt: latestFixed, decisionHeading: flow.decision?.heading,
+                                         countsForHead: countsForHead)
         }
 
         /// The review names the head, or a commit the head only adds git's own merges of the base
@@ -505,9 +552,10 @@ public enum FlowEngine {
                 return !countsForHead(latest) || (latestFixed.map { $0 > latest.createdAt } ?? false)
             case ("approved_current_head", nil):
                 guard let latest else { return false }
-                return latest.verdict == .approve && countsForHead(latest)
+                return latest.verdict == .approve && countsForHead(latest) && standingRejection == nil
             case ("latest_review_changes_or_blocked", nil):
-                return latest.map { $0.verdict != .approve } ?? false
+                // A standing rejection under an approve is still the author's to answer.
+                return latest.map { $0.verdict != .approve } ?? false || standingRejection != nil
             case let ("changes_rounds_at_least", count?):
                 guard let latest, latest.verdict != .approve, let needed = Int(count) else { return false }
                 return rounds.filter { $0.verdict != .approve }.count >= needed

@@ -170,6 +170,8 @@ public enum Supervision {
             known = (.escalate, "the agent needs a login on this Mac: a retry fails the same way until then")
         } else if detail.hasPrefix("head moved from ") {
             known = (.none, "the PR's head moved while the move ran: the new head gets its own move")
+        } else if detail.hasPrefix(Dispatcher.reviewsChanged) {
+            known = (.none, "a reviewer's changes stand on this head: the PR's next move follows from them")
         } else if detail.hasPrefix("PR is not open") {
             known = (.none, "the PR closed while the move ran: nothing to retry")
         } else if detail.hasPrefix("checks not green: ") {

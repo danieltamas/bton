@@ -338,7 +338,7 @@ private enum ChecksGreenFixture {
         PullRequest(repo: "synthetic/project", number: 7, title: "Synthetic PR", author: "owner",
             authorAssociation: "MEMBER", url: URL(string: "https://example.invalid/pr/7")!,
             headSha: head, headRef: "feature", baseRef: "main", body: "Tier: feature", isDraft: false,
-            labels: [], assignees: [], comments: [], updatedAt: .now)
+            labels: [], assignees: [], comments: [], updatedAt: .distantPast)
     }
     // Private copy of FlowFixture.graphql's node/envelope builder.
     static func decoded(rollup: Any, includeHead: Bool = true, approved: Bool = false) throws -> PullRequest {
@@ -392,6 +392,7 @@ private struct ChecksGreenDispatchFixture {
             let script = try String(contentsOf: gh, encoding: .utf8)
             let handler = #"""
             printf '%s\n' "$*" >> "${0%/*}/all-argv"
+            \#(ReviewCommentsFixture.handler)
             if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
               cat "${0%/*}/head-answer"
               exit 0
@@ -414,6 +415,8 @@ private struct ChecksGreenDispatchFixture {
     func start(required: [String], files: String? = nil) async throws -> UUID {
         // Deliberately bypass the planner: only the fresh remote read can authorize this command.
         var pr = ChecksGreenFixture.pr(head: head)
+        pr.comments = ReviewCommentsFixture.approval(head: head)
+        try ReviewCommentsFixture.write(pr.comments, root: root)
         if files == "workflow" { pr.changedFiles = [".github/workflows/gate.yml"] }
         if files == "files truncated" { pr.changedFilesTruncated = true }
         #expect(pr.checks.isEmpty)
@@ -422,7 +425,8 @@ private struct ChecksGreenDispatchFixture {
             key: JobKey(repo: pr.repo, item: "pr-7", move: "merge", head: head), agent: nil,
             prompt: nil, command: ["/bin/sh", "-c", "touch \"$STARTED\""], postComment: false, timeout: .seconds(60))
         candidate.requiredChecks = required
-        let flow = try ChecksGreenFixture.flow()
+        // The review re-read authorizes merge; requiredChecks above still tests the live CI gate.
+        let flow = try ChecksGreenFixture.flow(["approved_current_head"])
         let before = Set(store.all().map(\.id))
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(60))

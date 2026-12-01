@@ -151,12 +151,15 @@ public enum IssueDecisions {
     /// `gh issue view --json comments`.
     public static func decodeComments(_ data: Data) throws -> [IssueComment] {
         struct Login: Decodable { let login: String }
-        struct Row: Decodable { let id: String; let author: Login?; let body: String; let createdAt: Date; let url: URL? }
+        struct Row: Decodable {
+            let id: String; let author: Login?; let authorAssociation: String?; let body: String; let createdAt: Date; let url: URL?
+        }
         struct View: Decodable { let comments: [Row] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(View.self, from: data).comments.map {
-            IssueComment(id: $0.id, author: $0.author?.login, authorAssociation: nil, body: $0.body, createdAt: $0.createdAt, url: $0.url)
+            IssueComment(id: $0.id, author: $0.author?.login, authorAssociation: $0.authorAssociation, body: $0.body,
+                         createdAt: $0.createdAt, url: $0.url)
         }
     }
 

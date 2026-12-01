@@ -71,12 +71,14 @@ struct KeepOpenAcceptanceTests {
         #expect(fixture.edited == "Refs\n#673\nRefs #2\ncloses #5\n")
         #expect(fixture.ghCalls.contains("pr edit 7 --repo \(fixture.pr.repo) --body-file"))
         #expect(fixture.log(id).contains("kept open: #673 (verify:prod)"))
-        // The order: the head read, GitHub's closing references, the edit, then the command.
+        // The new comments read follows the head read, before closing references and the edit.
         let calls = fixture.ghCalls
         let head = try #require(calls.range(of: "--json headRefOid"))
+        let comments = try #require(calls.range(of: "pr view 7 --repo synthetic/project --json comments"))
         let closing = try #require(calls.range(of: "closingIssuesReferences"))
         let edit = try #require(calls.range(of: "pr edit"))
         #expect(head.lowerBound < closing.lowerBound && closing.lowerBound < edit.lowerBound)
+        #expect(head.lowerBound < comments.lowerBound && comments.lowerBound < closing.lowerBound)
         #expect(calls.components(separatedBy: "closingIssuesReferences").count == 4, "read before, right before the save, and after it")
     }
 
@@ -144,8 +146,9 @@ private struct KeepOpenRunFixture {
             var pr = PullRequest(repo: base.leases.repo, number: 7, title: "Synthetic PR", author: "owner",
                 authorAssociation: "OWNER", url: URL(string: "https://example.invalid/pr/7")!,
                 headSha: sha, headRef: "feature", baseRef: "main", body: "stale copy: Fixes #673", isDraft: false,
-                labels: [], assignees: [], comments: [], updatedAt: .now)
+                labels: [], assignees: [], comments: ReviewCommentsFixture.approval(head: sha), updatedAt: .distantPast)
             pr.mergeable = true
+            try ReviewCommentsFixture.write(pr.comments, root: base.leases.root)
             try "Fixes\n#673\nRefs #2\ncloses #5\n".write(to: base.leases.root.appendingPathComponent("pr-body"),
                                                         atomically: true, encoding: .utf8)
             let gh = base.leases.root.appendingPathComponent("gh")
@@ -153,6 +156,7 @@ private struct KeepOpenRunFixture {
             let handler = #"""
             cd "$(dirname "$0")"
             printf '%s\n' "$*" >> gh-seen
+            \#(ReviewCommentsFixture.handler)
             if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
               printf '{"headRefOid":"%s","state":"OPEN"}' "$HEAD_SHA"
               exit 0
@@ -195,7 +199,8 @@ private struct KeepOpenRunFixture {
         let command = ["/bin/sh", "-c", "touch \"$MARKER\""]
         let object: [String: Any] = ["version": 1, "base": "main",
             "tier": ["marker": "Tier:", "values": ["feature"], "default": "feature"],
-            "reviews": ["feature": [["heading": "## Review:"]]], "fixed": "## Fixed:", "moves": [],
+            "reviews": ["feature": [["heading": "## Review:"]]], "fixed": "## Fixed:",
+            "moves": [["move": "merge", "when": ["approved_current_head"], "who": "author"]],
             "dispatch": ["merge": ["command": command]],
             "keepOpen": ["labels": ["verify:prod"]]]
         let flow = try JSONDecoder().decode(Flow.self, from: JSONSerialization.data(withJSONObject: object))

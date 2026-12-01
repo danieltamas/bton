@@ -226,11 +226,13 @@ private struct DocsTierCommandFixture {
                 headSha: sha, headRef: "feature", baseRef: "main", body: "", isDraft: false,
                 labels: [], assignees: [], comments: [], updatedAt: Date(timeIntervalSinceNow: -3_600))
             pr.mergeable = true
+            try ReviewCommentsFixture.write(pr.comments, root: base.leases.root)
             let gh = base.leases.root.appendingPathComponent("gh")
             let original = try String(contentsOf: gh, encoding: .utf8)
             let handler = #"""
             cd "$(dirname "$0")"
             printf '%s\n' "$*" >> gh-seen
+            \#(ReviewCommentsFixture.handler)
             if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
               printf '{"headRefOid":"%s","state":"OPEN"}' "$HEAD_SHA"
               exit 0

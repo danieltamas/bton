@@ -343,7 +343,8 @@ private struct MergeFixFixture {
     static func pr(head: String) -> PullRequest {
         PullRequest(repo: "synthetic/project", number: 7, title: "Synthetic", author: "owner", authorAssociation: "OWNER",
             url: URL(string: "https://example.invalid/pr/7")!, headSha: head, headRef: "feature", baseRef: "main",
-            body: "", isDraft: false, labels: [], assignees: [], comments: [], updatedAt: .now)
+            body: "", isDraft: false, labels: [], assignees: [],
+            comments: ReviewCommentsFixture.approval(head: head), updatedAt: .distantPast)
     }
     static func make() async throws -> Self {
         let base = try await SupervisionRunFixture.make()
@@ -357,8 +358,10 @@ private struct MergeFixFixture {
             head: String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         _ = try await f.git(["push", "origin", "HEAD:refs/pull/7/head"])
         try f.answer(f.head)
+        try ReviewCommentsFixture.write(f.pr.comments, root: f.root)
         let script = try String(contentsOfFile: f.gh, encoding: .utf8)
         let handler = """
+        \(ReviewCommentsFixture.handler)
         if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
           cat "$(dirname "$0")/answer"
           exit 0
@@ -381,7 +384,8 @@ private struct MergeFixFixture {
                command: [String] = ["/bin/sh", "-c", "touch \"$STARTED\""], extra: [String: String] = [:]) async throws -> UUID {
         let object: [String: Any] = ["version": 1, "base": "main",
             "tier": ["marker": "Tier:", "values": ["small"], "default": "small"],
-            "reviews": [String: String](), "fixed": "Fixed:", "moves": [], "dispatch": [:],
+            "reviews": ["small": [["heading": "## Review:", "notByAuthor": true]]], "fixed": "Fixed:",
+            "moves": [["move": "merge", "when": ["approved_current_head"], "who": "author"]], "dispatch": [:],
             "checks": ["beforeMerge": checks, "beforeSession": checks]]
         let flow = try JSONDecoder().decode(Flow.self, from: JSONSerialization.data(withJSONObject: object))
         let move = agent ? "fix" : "merge"

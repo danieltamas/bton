@@ -113,7 +113,7 @@ struct MergeHeadPinAcceptanceTests {
     }
 }
 
-private struct MergeHeadPinFixture {
+struct MergeHeadPinFixture {
     let base: SupervisionRunFixture
     let store: JobStore
     let dispatcher: Dispatcher
@@ -134,16 +134,18 @@ private struct MergeHeadPinFixture {
                 authorAssociation: "OWNER", url: URL(string: "https://example.invalid/pr/7")!,
                 headSha: String(decoding: head.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
                 headRef: "feature", baseRef: "main", body: "", isDraft: false,
-                labels: [], assignees: [], comments: [], updatedAt: .now)
+                labels: [], assignees: [], comments: [], updatedAt: .distantPast)
             pr.mergeable = true
             pr.comments = [PullRequestComment(author: "reviewer", authorAssociation: "MEMBER",
                 body: "## Review: approve (head \(pr.headSha))", createdAt: .now)]
             let gh = base.leases.root.appendingPathComponent("gh")
             let original = try String(contentsOf: gh, encoding: .utf8)
+            try ReviewCommentsFixture.write(pr.comments, root: base.leases.root)
             let handler = #"""
             if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
               cd "$(dirname "$0")"
               printf '%s\n' "$*" >> head-reads
+              \#(ReviewCommentsFixture.handler)
               [ "$*" = 'pr view 7 --repo synthetic/project --json headRefOid,state' ] || exit 91
               [ ! -f read-fails ] || exit 42
               cat head-answer

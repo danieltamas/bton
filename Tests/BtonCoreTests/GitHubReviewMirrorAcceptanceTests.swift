@@ -17,6 +17,14 @@ struct GitHubReviewMirrorAcceptanceTests {
         #expect(job.review?.head == f.head)
         let calls = try f.calls()
         let comment = try #require(calls.firstIndex { $0.starts(with: ["pr", "comment"]) })
+        // Only a review approve adds the new live comments read, before posting the comment.
+        let comments = ["pr", "view", "7", "--repo", "synthetic/project", "--json", "comments"]
+        if move == "review", verdict == "approve" {
+            let read = try #require(calls.firstIndex(of: comments))
+            #expect(read < comment)
+        } else {
+            #expect(!calls.contains(comments))
+        }
         let mirror = try #require(calls.firstIndex { $0.contains("repos/synthetic/project/pulls/7/reviews") })
         #expect(comment < mirror)
         #expect(calls.filter { $0.contains("repos/synthetic/project/pulls/7/reviews") }.count == 1)
@@ -79,7 +87,7 @@ struct GitHubReviewMirrorAcceptanceTests {
     }
 }
 
-private struct ReviewMirrorFixture {
+struct ReviewMirrorFixture {
     let base: SupervisionRunFixture
     let store: JobStore
     let dispatcher: Dispatcher
@@ -95,12 +103,14 @@ private struct ReviewMirrorFixture {
             environment: FullReviewIDFixture.gitEnvironment, timeout: .seconds(120))
         try #require(result.status == 0)
         let head = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        try ReviewCommentsFixture.write([], root: root)
         // NUL-delimited arguments and an empty argument between calls preserve spaces, quotes,
         // shell syntax and newlines, unlike the shared fixture's human-readable $* log. The PR
         // stays at its head: the read before the post sees it unchanged.
         let handler = """
         printf '%s\\0' "$@" >> "$(dirname "$0")/mirror-argv"
         printf '\\0' >> "$(dirname "$0")/mirror-argv"
+        \(ReviewCommentsFixture.handler)
         if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
           printf '%s\\n' '{"headRefOid":"\(head)","state":"OPEN"}'
           exit 0
@@ -135,7 +145,7 @@ private struct ReviewMirrorFixture {
             dispatcher: Dispatcher(github: github, leases: leases, jobs: store, log: { _ in }), head: head)
     }
 
-    func run(move: String, message: String, environment: [String: String] = [:]) async throws -> Job {
+    func run(move: String, message: String, environment: [String: String] = [:], poster: String = "owner") async throws -> Job {
         let final = root.appendingPathComponent("final")
         try message.write(to: final, atomically: true, encoding: .utf8)
         let agent = root.appendingPathComponent("review-agent")
@@ -149,9 +159,9 @@ private struct ReviewMirrorFixture {
         let pr = PullRequest(repo: "synthetic/project", number: 7, title: "Synthetic", author: "owner",
             authorAssociation: "OWNER", url: URL(string: "https://example.invalid/pr/7")!, headSha: head,
             headRef: "feature", baseRef: "main", body: "", isDraft: false, labels: ["turn:lead"],
-            assignees: [], comments: [], updatedAt: .now)
+            assignees: [], comments: [], updatedAt: .distantPast)
         var candidate = DispatchCandidate(target: .pullRequest(pr),
-            move: Move(name: move, owner: "owner", ownerFromRotation: false, tier: "small", hasDispatch: true, labels: ["turn:lead"]),
+            move: Move(name: move, owner: poster, ownerFromRotation: false, tier: "small", hasDispatch: true, labels: ["turn:lead"]),
             key: JobKey(repo: pr.repo, item: "pr-7", move: move, head: head), agent: "synthetic", prompt: "TASK",
             command: nil, postComment: true, timeout: .seconds(30))
         candidate.skipsChecks = true

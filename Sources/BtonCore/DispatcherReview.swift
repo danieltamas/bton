@@ -9,7 +9,8 @@ extension Dispatcher {
         guard candidate.postComment, let pr = candidate.pr else { return nil }
         return ReviewTarget(number: pr.number, head: pr.headSha,
                             headings: flow.map { DispatchPlanner.commentHeadings(for: candidate.move, flow: $0) } ?? [],
-                            clearLabels: flow.map { DispatchPlanner.clearedLabels(for: candidate.move, flow: $0) })
+                            clearLabels: flow.map { DispatchPlanner.clearedLabels(for: candidate.move, flow: $0) },
+                            rules: flow.map { ReviewRules(pr: pr, flow: $0) }, poster: candidate.move.owner)
     }
 
     /// A command's end: exit 2 on a review is "unavailable", never a verdict: nothing is posted, and
@@ -43,6 +44,9 @@ extension Dispatcher {
             try await github.pullRequestHead(repo: job.key.repo, number: review.number)
         }) {
             return await finish(job, status: .failed, detail: stale)
+        }
+        if let newer = await rejectionSince(job, approving: body, review: review) {
+            return await finish(job, status: .failed, detail: newer)
         }
         guard lost[job.id] == nil, !stopRequested(job.id) else {
             return await finish(job, status: .cancelled, detail: "stopped")
@@ -80,4 +84,31 @@ extension Dispatcher {
             await finish(job, status: .failed, detail: "posting the review failed: \(error.localizedDescription)")
         }
     }
+
+    /// Why an approve must not be posted: on the PR's comments as they are now, another reviewer's
+    /// changes or blocked of this head stands (`FlowEngine.standingRejection`), so the approve
+    /// would be written over it (bton #5: kazu #968). Nil for a rejection or a decision. A failed
+    /// read posts nothing either. The standing review leaves the PR with its author's fix move.
+    func rejectionSince(_ job: Job, approving body: String, review: ReviewTarget) async -> String? {
+        guard let rules = review.rules,
+              let parsed = FlowEngine.review(fromFirstLine: FlowEngine.firstLine(of: body), headings: review.headings),
+              parsed.verdict == .approve, parsed.heading != rules.decisionHeading else { return nil }
+        let comments: [PullRequestComment]
+        do {
+            comments = try await github.pullRequestComments(repo: job.key.repo, number: review.number).map {
+                PullRequestComment(author: $0.author, authorAssociation: $0.authorAssociation, body: $0.body, createdAt: $0.createdAt)
+            }
+        } catch {
+            return "could not re-read the PR's reviews before posting an approve; nothing posted"
+        }
+        let head = review.head.lowercased()
+        let standing = FlowEngine.standingRejection(
+            in: FlowEngine.reviews(in: comments, rules: rules), fixedAt: FlowEngine.latestFixed(in: comments, fixed: rules.fixed),
+            decisionHeading: rules.decisionHeading, except: review.poster, countsForHead: { head.hasPrefix($0.head) })
+        return standing.map { "\(Self.reviewsChanged)\($0.author ?? "a reviewer")'s \($0.verdict) on this head stands; the approve was not posted" }
+    }
+
+    /// The start of a job's detail when the PR's reviews, read live, no longer allow what it was
+    /// about to do: the PR's next move follows from them, so nobody retries it.
+    static let reviewsChanged = "reviews changed: "
 }

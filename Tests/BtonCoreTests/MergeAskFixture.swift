@@ -2,6 +2,44 @@
 import Foundation
 import Testing
 
+/// The live gh read uses the same comments as the fixture's PR, in gh's REST-style envelope.
+enum ReviewCommentsFixture {
+    static let handler = #"""
+    if [ "${1-}" = pr ] && [ "${2-}" = view ] && [ "${4-}" = --repo ] && [ "${5-}" = synthetic/project ] && [ "${6-}" = --json ] && { [ "${7-}" = comments ] || [ "${7-}" = comments,labels ]; }; then
+      [ ! -f "$(dirname "$0")/comments-fail" ] || exit 42
+      cat "$(dirname "$0")/comments-$3.json"
+      exit 0
+    fi
+    """#
+
+    static func approval(head: String) -> [PullRequestComment] {
+        [PullRequestComment(author: "reviewer", authorAssociation: "MEMBER",
+            body: "## Review: approve (head \(head))", createdAt: Date(timeIntervalSince1970: 1792411200))]
+    }
+
+    static func data(nodes: [[String: Any]], labels: [String] = []) throws -> Data {
+        let rows = nodes.enumerated().map { index, node in
+            var row = node
+            row["id"] = "IC_\(index + 1)"
+            row["url"] = "https://example.invalid/comments/\(index + 1)"
+            return row
+        }
+        // The merge's last read asks for the labels too; a review post's read ignores them.
+        return try JSONSerialization.data(withJSONObject: ["comments": rows, "labels": labels.map { ["name": $0] }],
+                                          options: [.sortedKeys])
+    }
+
+    static func write(_ comments: [PullRequestComment], labels: [String] = [], root: URL, number: Int = 7) throws {
+        let date = ISO8601DateFormatter()
+        let nodes: [[String: Any]] = comments.map {
+            ["author": $0.author.map { ["login": $0] as Any } ?? NSNull(),
+             "authorAssociation": $0.authorAssociation.map { $0 as Any } ?? NSNull(),
+             "body": $0.body, "createdAt": date.string(from: $0.createdAt)]
+        }
+        try data(nodes: nodes, labels: labels).write(to: root.appendingPathComponent("comments-\(number).json"))
+    }
+}
+
 final class MoveLog: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
@@ -27,6 +65,12 @@ extension StartMovesFixture {
         }
         try reviews(approved ? ["approve"] : [])
         try editPR { $0["reviewRequests"] = ["nodes": [["requestedReviewer": ["__typename": "User", "login": "teammate"]]]] }
+        let gh = root.appendingPathComponent("gh")
+        let script = try String(contentsOf: gh, encoding: .utf8)
+        if !script.contains(ReviewCommentsFixture.handler) {
+            try script.replacingOccurrences(of: "set -eu", with: "set -eu\n" + ReviewCommentsFixture.handler)
+                .write(to: gh, atomically: true, encoding: .utf8)
+        }
     }
 
     func reviews(_ verdicts: [String], head: String? = nil) throws {
@@ -47,6 +91,8 @@ extension StartMovesFixture {
             var prs = repository["pullRequests"] as! [String: Any]
             var nodes = prs["nodes"] as! [[String: Any]]
             change(&nodes[0])
+            let comments = (nodes[0]["comments"] as? [String: Any])?["nodes"] as? [[String: Any]] ?? []
+            try ReviewCommentsFixture.data(nodes: comments).write(to: root.appendingPathComponent("comments-7.json"))
             prs["nodes"] = nodes
             repository["pullRequests"] = prs
             data["repository"] = repository
@@ -58,12 +104,12 @@ extension StartMovesFixture {
         try editJSONLine(prefix: "{\"version\":", change)
     }
 
-    private func editJSONLine(prefix: String, _ change: (inout [String: Any]) -> Void) throws {
+    private func editJSONLine(prefix: String, _ change: (inout [String: Any]) throws -> Void) throws {
         let gh = root.appendingPathComponent("gh")
         let script = try String(contentsOf: gh, encoding: .utf8)
         let line = try #require(script.components(separatedBy: "\n").first { $0.hasPrefix(prefix) })
         var object = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
-        change(&object)
+        try change(&object)
         // Preserve the prefix used by the existing fixture's readers after serialization.
         let key = prefix == "{\"version\":" ? "version" : "data"
         let value = object.removeValue(forKey: key)!

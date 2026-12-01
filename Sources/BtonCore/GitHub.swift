@@ -232,6 +232,15 @@ public struct GitHubClient: Sendable {
         try IssueDecisions.decodeComments(try await gh(["pr", "view", String(number), "--repo", repo, "--json", "comments"]))
     }
 
+    /// The PR's comments and labels as they are now, for the last read before a merge. Both keys
+    /// must be in the answer: a read that lacks one says nothing about a hold or a review.
+    public func pullRequestCommentsAndLabels(repo: String, number: Int) async throws -> (comments: [IssueComment], labels: [String]) {
+        let data = try await gh(["pr", "view", String(number), "--repo", repo, "--json", "comments,labels"])
+        struct Name: Decodable { let name: String }
+        struct View: Decodable { let labels: [Name] }
+        return (try IssueDecisions.decodeComments(data), try JSONDecoder().decode(View.self, from: data).labels.map(\.name))
+    }
+
     /// Files a posted review's verdict as a GitHub review on the commit it read, so GitHub's own
     /// review request clears and its lists show the verdict. `summary` is the comment's validated
     /// first line; the full review stays in the comment.

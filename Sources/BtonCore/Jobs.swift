@@ -209,12 +209,38 @@ public struct ReviewTarget: Hashable, Codable, Sendable {
     public let headings: [String]
     /// Removed after the comment is posted; nil in jobs from before decisions.
     public let clearLabels: [String]?
+    /// How the PR's reviews are read, for the live check before an approve is posted, and who
+    /// posts it; nil in jobs from before that check.
+    public let rules: ReviewRules?
+    public let poster: String?
 
-    public init(number: Int, head: String, headings: [String], clearLabels: [String]? = nil) {
+    public init(number: Int, head: String, headings: [String], clearLabels: [String]? = nil,
+                rules: ReviewRules? = nil, poster: String? = nil) {
         self.number = number
         self.head = head
         self.headings = headings
         self.clearLabels = clearLabels
+        self.rules = rules
+        self.poster = poster
+    }
+}
+
+/// What makes a PR comment a counting review or a decision, fixed when the move starts.
+public struct ReviewRules: Hashable, Codable, Sendable {
+    public struct Counting: Hashable, Codable, Sendable { public let heading: String; public let notByAuthor: Bool }
+    public let counting: [Counting]
+    public let decisionHeading: String?
+    public let decisionBy: [String]
+    public let fixed: String
+    /// The PR's author: a `notByAuthor` heading never counts from them.
+    public let author: String
+
+    public init(pr: PullRequest, flow: Flow) {
+        counting = (flow.reviews[FlowEngine.tier(of: pr, rule: flow.tier)] ?? []).map { Counting(heading: $0.heading, notByAuthor: $0.notByAuthor) }
+        decisionHeading = flow.decision?.heading
+        decisionBy = flow.decision?.by ?? []
+        fixed = flow.fixed
+        author = pr.author
     }
 }
 

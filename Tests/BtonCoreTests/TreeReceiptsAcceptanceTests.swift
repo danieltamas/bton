@@ -154,7 +154,8 @@ private struct TreeReceiptFixture {
     static func pr(head: String, number: Int = 7) -> PullRequest {
         PullRequest(repo: "synthetic/project", number: number, title: "Synthetic", author: "owner", authorAssociation: "OWNER",
             url: URL(string: "https://example.invalid/pr/7")!, headSha: head, headRef: "feature", baseRef: "main",
-            body: "", isDraft: false, labels: [], assignees: [], comments: [], updatedAt: .now)
+            body: "", isDraft: false, labels: [], assignees: [],
+            comments: ReviewCommentsFixture.approval(head: head), updatedAt: .distantPast)
     }
     static func make() async throws -> Self {
         let base = try await SupervisionRunFixture.make()
@@ -170,6 +171,7 @@ private struct TreeReceiptFixture {
         try f.answer(f.head)
         let script = try String(contentsOfFile: f.gh, encoding: .utf8)
         let handler = """
+        \(ReviewCommentsFixture.handler)
         if [ "${1-}" = pr ] && [ "${2-}" = view ]; then
           cat "$(dirname "$0")/answer"
           exit 0
@@ -194,10 +196,12 @@ private struct TreeReceiptFixture {
                command: [String] = ["/bin/sh", "-c", "touch \"$STARTED\""], extra: [String: String] = [:]) async throws -> UUID {
         let selectedHead = head ?? self.head
         let selectedPR = Self.pr(head: selectedHead, number: item == "pr-8" ? 8 : 7)
+        try ReviewCommentsFixture.write(selectedPR.comments, root: root, number: selectedPR.number)
         try answer(selectedHead)
         let object: [String: Any] = ["version": 1, "base": "main",
             "tier": ["marker": "Tier:", "values": ["small"], "default": "small"],
-            "reviews": [String: String](), "fixed": "Fixed:", "moves": [], "dispatch": [:],
+            "reviews": ["small": [["heading": "## Review:", "notByAuthor": true]]], "fixed": "Fixed:",
+            "moves": [["move": "merge", "when": ["approved_current_head"], "who": "author"]], "dispatch": [:],
             "checks": ["beforeMerge": checks, "beforeSession": checks, "fresh": fresh]]
         let flow = try JSONDecoder().decode(Flow.self, from: JSONSerialization.data(withJSONObject: object))
         let move = move ?? (agent ? "fix" : "merge")

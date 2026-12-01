@@ -401,6 +401,9 @@ actor Dispatcher {
                 // to close those.
                 if let pr = candidate.pr {
                     var refusal = try await headRefusal(repo: candidate.key.repo, pr: pr.number, expected: candidate.key.head, job: job.id)
+                    if refusal == nil, candidate.move.name == "merge", let flow {
+                        refusal = try await reviewsRefusal(pr, move: candidate.move.name, flow: flow, job: job.id)
+                    }
                     if refusal == nil {
                         refusal = try await checksRefusal(candidate.requiredChecks, repo: candidate.key.repo, head: candidate.key.head, job: job.id)
                     }

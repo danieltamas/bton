@@ -123,6 +123,31 @@ extension Dispatcher {
         return nil
     }
 
+    /// Why the merge must not run, or nil when the PR's comments as they are now still make its
+    /// move this one. The sync's read can be minutes old: a reviewer's changes posted since then
+    /// stand against the approve, and the merge waits (bton #5). A failed read refuses too; a Stop
+    /// during it is thrown.
+    func reviewsRefusal(_ pr: PullRequest, move: String, flow: Flow, job id: UUID) async throws -> String? {
+        var fresh = pr
+        do {
+            let read = try await github.pullRequestCommentsAndLabels(repo: pr.repo, number: pr.number)
+            fresh.comments = read.comments.map {
+                PullRequestComment(author: $0.author, authorAssociation: $0.authorAssociation, body: $0.body, createdAt: $0.createdAt)
+            }
+            fresh.labels = read.labels
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return "could not read the PR's reviews and labels before merging; nothing was merged"
+        }
+        let now = FlowEngine.move(for: fresh, flow: flow)?.name
+        guard now == move else {
+            return "\(Self.reviewsChanged)the PR's move is \(now ?? "nobody's") on its comments and labels as they are now; nothing was merged"
+        }
+        jobs.note(id, "reviews and labels re-read before the command: still \(move)")
+        return nil
+    }
+
     /// Why the merge must not run, or nil once every issue the PR would close is free to close or
     /// its keyword is now `Refs` (`KeepOpen`). GitHub's own reading of the body decides what the
     /// merge closes, read live right before the command; the body is read again right before it
