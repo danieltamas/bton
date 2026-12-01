@@ -64,17 +64,18 @@ public enum Flakes {
     public static let labelNameLimit = 43
     public static let labelDescription = "a check that turned red then green on the same commit"
 
-    /// What the engine keeps between ticks: head sha to check name to state.
-    public static func states(_ pullRequests: [PullRequest]) -> [String: [String: CheckResult.State]] {
-        Dictionary(pullRequests.map { pr in (pr.headSha, Dictionary(pr.checks.map { ($0.name, $0.state) }) { first, _ in first }) }) { first, _ in first }
+    /// What the engine keeps between ticks: head sha to the checks that failed on their own there.
+    public static func states(_ pullRequests: [PullRequest]) -> [String: Set<String>] {
+        Dictionary(pullRequests.map { pr in (pr.headSha, Set(pr.checks.filter(\.failedOnItsOwn).map(\.name))) }) { first, _ in first }
     }
 
-    /// Every check now `success` that `previous` read as `failure` on the same head: one flake each.
-    public static func flips(previous: [String: [String: CheckResult.State]], pullRequests: [PullRequest],
+    /// Every check now `success` that `previous` read as failed on its own on the same head: one
+    /// flake each. A neutral, skipped, stale or cancelled read before the green is none.
+    public static func flips(previous: [String: Set<String>], pullRequests: [PullRequest],
                              repo: String, now: Date) -> [Flake] {
         pullRequests.flatMap { pr -> [Flake] in
             guard let before = previous[pr.headSha] else { return [] }
-            return pr.checks.filter { $0.state == .success && before[$0.name] == .failure }
+            return pr.checks.filter { $0.state == .success && before.contains($0.name) }
                 .map { Flake(repo: repo, check: $0.name, number: pr.number, head: pr.headSha, at: now) }
         }
     }

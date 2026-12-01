@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**A flaky label only for a check that failed, and only where you want it (#4).** Bton read any finished check that was not a success as red, so a CodeQL run read as neutral while it uploaded and green a minute later was a flake: one shared repo got `flaky:CodeQL` on 15 PRs in a day, and no CodeQL run had failed. Only a check that failed on its own (failure, error, timed out, startup failure) and then passed on the same commit is a flake now; cancelled, neutral, skipped and stale reads are not, on a sync's read or after Bton's re-run. The label is a choice per repo, "Label flaky checks on PRs" in Settings > Repos (`flakeLabels` in the config): on by default for the repo's owner, off for a teammate, since every teammate's Bton writes it under their own login. Off, the flake is still noted on this Mac and told to the fix move. A check's red or green for a merge is unchanged.
+
 ## 0.42.2 (2026-11-28)
 
 **No part of Bton searches every Claude Code project folder for a transcript any more.** 0.42.1 stopped the schedule rows doing it; the open Session view (every 2 seconds), the cost refresh of running jobs (every 30 seconds) and the graph-use count still did, for every job whose transcript is not in its worktree's folder: every Codex job, and every Claude job whose transcript Claude Code has deleted. Bton starts each agent in the job's worktree, so the lookup now checks that worktree's folder only, under the path as recorded and, for a clone reached through a symlink, as resolved, and stops.

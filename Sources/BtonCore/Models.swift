@@ -139,11 +139,16 @@ public struct CheckResult: Hashable, Sendable {
     /// shows red and a re-run can repeat. A skipped or neutral check is `failure` to a gate but
     /// never failed.
     public let failed: Bool
+    /// It failed on its own (failure, error, timed out, startup failure): the only red a flake
+    /// starts from. A cancelled run was stopped, and a neutral, skipped or stale one never ran
+    /// red, so a green after either is not a flake (bton #4: CodeQL read non-success mid-upload).
+    public let failedOnItsOwn: Bool
 
-    public init(name: String, state: State, failed: Bool? = nil) {
+    public init(name: String, state: State, failed: Bool? = nil, failedOnItsOwn: Bool? = nil) {
         self.name = name
         self.state = state
         self.failed = failed ?? (state == .failure)
+        self.failedOnItsOwn = failedOnItsOwn ?? self.failed
     }
 }
 

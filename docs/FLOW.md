@@ -287,6 +287,11 @@ keeps the first assignee as before.
   ends it there and is recorded as a flake, red again starts the agent, which then reads a
   failure that reproduced. A check GitHub will not re-run (one from outside Actions) goes to the
   agent at once. A person's Start skips the re-run. The agent itself can never re-run a check.
+  Only a check that failed on its own (failure, error, timed out, startup failure) and then
+  passed on the same head is a flake; a cancelled, neutral, skipped or stale read before the
+  green is not. A flake puts `flaky:<check>` on the PR only where `flakeLabels` is on in the
+  config (the repo's switch "Label flaky checks on PRs"): on by default for the repo's owner,
+  off for a teammate.
 - **A review of a head that moved is dropped, not posted.** A push while a review agent runs
   makes its review nobody's: a sync that reads the new head stops this Mac's review of the old
   one, and a review that finishes before that is posted only after one more read of the PR's head

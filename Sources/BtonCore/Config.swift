@@ -162,6 +162,10 @@ public struct WatchedRepo: Codable, Hashable, Sendable {
     /// `~/.bton/graphs` and links it into every checkout it makes, so agents query it before
     /// searching. Nil is off.
     public var codeGraph: Bool?
+    /// Whether a flaky check puts its `flaky:<check>` label on the PR, a label every teammate
+    /// sees and this Mac writes under my login. Nil is the default: on for the repo's owner, off
+    /// for a teammate. Off still records the flake here and tells the fix move.
+    public var flakeLabels: Bool?
 
     /// The clone as a URL; nil until the user chooses one.
     public var clone: URL? { path.map { URL(fileURLWithPath: $0) } }
@@ -172,7 +176,12 @@ public struct WatchedRepo: Codable, Hashable, Sendable {
     /// Whether `me` works the repo's issues here: `workIssues` when set, else only the slug's owner.
     public func worksIssues(me: String?) -> Bool {
         guard startsMoves else { return false }
-        if let workIssues { return workIssues }
+        return workIssues ?? isOwned(by: me)
+    }
+    /// Whether this Mac labels the repo's PRs `flaky:<check>`: `flakeLabels` when set, else only the slug's owner.
+    public func labelsFlakes(me: String?) -> Bool { flakeLabels ?? isOwned(by: me) }
+
+    private func isOwned(by me: String?) -> Bool {
         guard let me, !me.isEmpty, let owner = slug.split(separator: "/").first else { return false }
         return owner.caseInsensitiveCompare(me) == .orderedSame
     }

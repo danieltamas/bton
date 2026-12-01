@@ -99,6 +99,9 @@ struct ReposPane: View {
                                     .help("Bton looks in ~/.venvs/graphifyy-arm64 and ~/.local/pipx/venvs/graphifyy; set another path in Settings > Agents")
                             }
                         }
+                        RepoSwitch(symbol: "arrow.triangle.2.circlepath", title: "Label flaky checks on PRs",
+                                   help: "A check that failed and then passed on the same commit gets a flaky:<check> label on its PR, written with your GitHub login and seen by everyone on the repo. On by default for the repo's owner, off for a teammate. Off: the flake is still noted here and told to the fix move.",
+                                   isOn: repo.labelsFlakes(me: store.me), problem: $problem) { try store.setFlakeLabels($0, for: repo.slug) }
                         RepoSwitch(symbol: "play.circle", title: "Start the flow's moves on every sync",
                                    help: "Off (the default): a sync only reads the PRs, and agents start here from Run now, Merge and Retry.",
                                    isOn: repo.startsMoves, problem: $problem) { try store.setStartMoves($0, for: repo.slug) }

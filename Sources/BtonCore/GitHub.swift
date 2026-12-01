@@ -441,35 +441,34 @@ public struct GitHubClient: Sendable {
     /// GitHub did not call SUCCESS.
     static func reduce(_ rollup: Rollup?) -> (checks: [CheckResult], truncated: Bool) {
         guard let contexts = rollup?.contexts else { return ([], false) }
-        var newest: [String: (started: Date?, state: CheckResult.State, failed: Bool)] = [:]
+        var newest: [String: (started: Date?, check: CheckResult)] = [:]
         var order: [String] = []
         for node in contexts.nodes {
-            let name: String, state: CheckResult.State, failed: Bool
-            if let runName = node.name {
-                name = runName
-                state = node.status != "COMPLETED" ? .pending : node.conclusion == "SUCCESS" ? .success : .failure
-                failed = state == .failure && ranAndFailed.contains(node.conclusion ?? "")
-            } else if let context = node.context {
-                name = context
-                state = node.state == "SUCCESS" ? .success : ["PENDING", "EXPECTED"].contains(node.state ?? "") ? .pending : .failure
-                failed = state == .failure && ["FAILURE", "ERROR"].contains(node.state ?? "")
+            let check: CheckResult
+            if let name = node.name {
+                let state: CheckResult.State = node.status != "COMPLETED" ? .pending : node.conclusion == "SUCCESS" ? .success : .failure
+                let failed = state == .failure && ranAndFailed.contains(node.conclusion ?? "")
+                check = CheckResult(name: name, state: state, failed: failed, failedOnItsOwn: failed && node.conclusion != "CANCELLED")
+            } else if let name = node.context {
+                let state: CheckResult.State = node.state == "SUCCESS" ? .success : ["PENDING", "EXPECTED"].contains(node.state ?? "") ? .pending : .failure
+                check = CheckResult(name: name, state: state, failed: state == .failure && ["FAILURE", "ERROR"].contains(node.state ?? ""))
             } else { continue }
-            if let earlier = newest[name] {
+            if let earlier = newest[check.name] {
                 // A run without a start is the one just created: it is the newest, wherever it
                 // sits in the list; between two dated runs the later start wins.
                 switch (node.startedAt, earlier.started) {
-                case (nil, _): newest[name] = (nil, state, failed)
+                case (nil, _): newest[check.name] = (nil, check)
                 case (_, nil): break
-                case let (started?, before?) where started > before: newest[name] = (started, state, failed)
+                case let (started?, before?) where started > before: newest[check.name] = (started, check)
                 default: break
                 }
             } else {
-                order.append(name)
-                newest[name] = (node.startedAt, state, failed)
+                order.append(check.name)
+                newest[check.name] = (node.startedAt, check)
             }
         }
         let truncated = (contexts.totalCount ?? contexts.nodes.count) > contexts.nodes.count
-        return (order.map { CheckResult(name: $0, state: newest[$0]!.state, failed: newest[$0]!.failed) }, truncated)
+        return (order.map { newest[$0]!.check }, truncated)
     }
 
     private struct OpenResponse: Decodable {

@@ -146,9 +146,9 @@ public actor Engine {
     /// Tags seen at a probe that found a change, kept until `readLists` reads that repo.
     var pendingTags: [String: String] = [:]
     var readingLists = false
-    /// Each repo's check states at the last read, by lowercased slug then head and check name: a
-    /// check red there and green now on the same head is a flake (`Flakes.flips`).
-    var checkStates: [String: [String: [String: CheckResult.State]]] = [:]
+    /// Each repo's checks that failed on their own at the last read, by lowercased slug then head:
+    /// one of them green now on the same head is a flake (`Flakes.flips`).
+    var checkStates: [String: [String: Set<String>]] = [:]
     /// When each repo's open issues were last read in full, and how many pages, by lowercased slug.
     var lastIssueReads: [String: (at: Date, pages: Int)] = [:]
     /// The environment holds the last sync found, by lowercased slug: a quick tick shows them
@@ -329,7 +329,7 @@ public actor Engine {
                                         pullRequests: pullRequests, merged: merged, at: .now, checksAsOf: checksAsOf)
                     reads.append(kept)
                     lastReads[repo.slug.lowercased()] = kept
-                    snapshot.flakes += await recordFlakes(pullRequests, repo: repo.slug)
+                    snapshot.flakes += await recordFlakes(pullRequests, repo: repo.slug, label: repo.labelsFlakes(me: read.viewer))
                     // A flow with issue moves is about the issues nobody looked at, which are the
                     // oldest: every page is read, not the newest one.
                     if repo.worksIssues(me: read.viewer), status.flow?.issues?.isEmpty == false { issuePages[repo.slug.lowercased()] = Self.issuePageCap }
@@ -948,10 +948,10 @@ public actor Engine {
     /// A label whose holder crashed or lost its lease comes off once the lease is free or gone. The
     /// PRs read longest ago go first, so ten held ones never hide the rest. A lease claimed while
     /// this ran gets its label back.
-    /// A check read red on an earlier tick and green now, on the same head, is recorded in
-    /// `flakes.json` and the PR gets its `flaky:<check>` label, so a fix move on that check is told
-    /// to rerun before it changes code. Nothing here softens a check.
-    private func recordFlakes(_ pullRequests: [PullRequest], repo: String) async -> [Flake] {
+    /// A check read failed on an earlier tick and green now, on the same head, is recorded in
+    /// `flakes.json`, so a fix move on that check is told to rerun before it changes code, and
+    /// with `label` the PR gets its `flaky:<check>` label. Nothing here softens a check.
+    private func recordFlakes(_ pullRequests: [PullRequest], repo: String, label: Bool) async -> [Flake] {
         let slug = repo.lowercased()
         var flips = Flakes.flips(previous: checkStates[slug] ?? [:], pullRequests: pullRequests, repo: repo, now: .now)
         checkStates[slug] = Flakes.states(pullRequests)
@@ -983,6 +983,7 @@ public actor Engine {
         guard !flips.isEmpty else { return [] }
         for flake in flips {
             log("\(repo)#\(flake.number): check \(flake.check) turned red then green on \(flake.head.prefix(7))")
+            guard label else { continue }
             do {
                 try await github.addLabel(Flakes.label(for: flake.check), repo: repo, number: flake.number, description: Flakes.labelDescription)
             } catch {
@@ -1019,13 +1020,15 @@ public actor Engine {
             case .ask:
                 var asked = false
                 var outcome = "not sent"
+                // A cancelled run that goes green on the re-run is no flake.
+                let flakeCandidates = pr.checks.filter(\.failedOnItsOwn).map(\.name)
                 do {
                     // Recorded as not taken first: a crash between the two never asks again.
-                    try record(CheckRerun(repo: repo, number: pr.number, head: pr.headSha, at: .now, asked: false, checks: failed))
+                    try record(CheckRerun(repo: repo, number: pr.number, head: pr.headSha, at: .now, asked: false, checks: flakeCandidates))
                     let workflows = try await github.rerunFailedRuns(repo: repo, sha: pr.headSha)
                     asked = true
                     outcome = "asked GitHub to run \(workflows.joined(separator: ", ")) again"
-                    try record(CheckRerun(repo: repo, number: pr.number, head: pr.headSha, at: .now, asked: true, checks: failed))
+                    try record(CheckRerun(repo: repo, number: pr.number, head: pr.headSha, at: .now, asked: true, checks: flakeCandidates))
                 } catch {
                     outcome = asked ? outcome : "no re-run: \(error.localizedDescription)"
                 }

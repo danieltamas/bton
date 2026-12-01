@@ -32,23 +32,25 @@ private enum FlakesFixture {
 @Suite(ProcessBound())
 struct FlakesAcceptanceTests {
     @Test(arguments: [
-        (CheckResult.State.failure, CheckResult.State.success, "same-head", true),
-        (.success, .failure, "same-head", false), (.failure, .success, "new-head", false),
-        (.pending, .success, "same-head", false)
+        (true, CheckResult.State.success, "same-head", true),
+        (true, .failure, "same-head", false), (true, .success, "new-head", false),
+        (false, .success, "same-head", false)
     ])
-    func onlyFailureToSuccessOnTheSameHeadIsAFlake(before: CheckResult.State, after: CheckResult.State,
-                                                   head: String, flips: Bool) {
-        let records = Flakes.flips(previous: ["same-head": ["gate": before]],
+    func onlyFailedToSuccessOnTheSameHeadIsAFlake(failedBefore: Bool, after: CheckResult.State,
+                                                  head: String, flips: Bool) {
+        let records = Flakes.flips(previous: ["same-head": failedBefore ? ["gate"] : []],
             pullRequests: [FlakesFixture.pr(head: head, checks: [.init(name: "gate", state: after)])],
             repo: "synthetic/project", now: FlakesFixture.now)
         #expect(records == (flips ? [FlakesFixture.flake()] : []))
     }
 
-    @Test func checkMissingFromPreviousTickDoesNotFlipAndStatesRetainHeadAndName() {
-        let pr = FlakesFixture.pr(checks: [.init(name: "gate", state: .success), .init(name: "build", state: .failure)])
-        #expect(Flakes.flips(previous: ["same-head": [:]], pullRequests: [pr],
+    @Test func checkMissingFromPreviousTickDoesNotFlipAndStatesKeepOnlyChecksThatFailedOnTheirOwn() {
+        let pr = FlakesFixture.pr(checks: [.init(name: "gate", state: .success), .init(name: "build", state: .failure),
+            .init(name: "CodeQL", state: .failure, failed: false),
+            .init(name: "cancelled", state: .failure, failed: true, failedOnItsOwn: false)])
+        #expect(Flakes.flips(previous: ["same-head": []], pullRequests: [pr],
             repo: pr.repo, now: FlakesFixture.now).isEmpty)
-        #expect(Flakes.states([pr]) == ["same-head": ["gate": .success, "build": .failure]])
+        #expect(Flakes.states([pr]) == ["same-head": ["build"]])
     }
 
     @Test func knownCountsDistinctHeadsOfThisRepoWithinFourteenDays() throws {
