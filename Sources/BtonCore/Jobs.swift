@@ -213,9 +213,13 @@ public struct ReviewTarget: Hashable, Codable, Sendable {
     /// posts it; nil in jobs from before that check.
     public let rules: ReviewRules?
     public let poster: String?
+    /// The commits the head carries through clean merges of the base (`PullRequest.carriedHeads`):
+    /// a rejection of one of them still counts against the head.
+    public let carriedHeads: [String]?
 
     public init(number: Int, head: String, headings: [String], clearLabels: [String]? = nil,
-                rules: ReviewRules? = nil, poster: String? = nil) {
+                rules: ReviewRules? = nil, poster: String? = nil, carriedHeads: [String]? = nil) {
+        self.carriedHeads = carriedHeads
         self.number = number
         self.head = head
         self.headings = headings

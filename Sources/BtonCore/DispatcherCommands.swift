@@ -131,9 +131,10 @@ extension Dispatcher {
         var fresh = pr
         do {
             let read = try await github.pullRequestCommentsAndLabels(repo: pr.repo, number: pr.number)
-            fresh.comments = read.comments.map {
-                PullRequestComment(author: $0.author, authorAssociation: $0.authorAssociation, body: $0.body, createdAt: $0.createdAt)
+            guard let comments = FlowEngine.gateComments(read.comments) else {
+                return "could not read the PR's reviews and labels before merging: a comment came without its author's association; nothing was merged"
             }
+            fresh.comments = comments
             fresh.labels = read.labels
         } catch is CancellationError {
             throw CancellationError()

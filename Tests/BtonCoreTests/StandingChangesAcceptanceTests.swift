@@ -183,7 +183,7 @@ struct StandingChangesAcceptanceTests {
         #expect(try !f.calls().contains(Self.commentsCall))
     }
 
-    @Test func legacyReviewTargetSkipsCommentsRead() async throws {
+    @Test func legacyReviewTargetHoldsItsApproveForRetry() async throws {
         let f = try await ReviewMirrorFixture.make()
         defer { f.remove() }
         try Data().write(to: f.root.appendingPathComponent("comments-fail"))
@@ -196,9 +196,37 @@ struct StandingChangesAcceptanceTests {
         let message = "## Review: approve (head \(f.head))"
         await f.dispatcher.postReview(job, text: message, review: target)
         let finished = try #require(f.store.all().first { $0.id == job.id })
-        #expect(finished.status == .succeeded)
-        #expect(try f.text("posted-comment") == message)
+        // Without rules no live read can judge it: the approve is held, never posted unchecked.
+        #expect(finished.status == .failed)
+        #expect(finished.detail == "an approve from a job started by an older Bton is not posted unchecked; press Retry to review again")
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("posted-comment").path))
         #expect(try !f.calls().contains(Self.commentsCall))
+    }
+
+    @Test func decisionOfAnotherHeadDoesNotClearFindings() throws {
+        let pr = Self.pr([Self.review("changes", by: "A", at: 0),
+            Self.comment("## Decision: approve (head \(Self.oldHead))", by: "owner", at: 30, association: "OWNER"),
+            Self.review("approve", by: "B", at: 60)])
+        #expect(try #require(FlowEngine.move(for: pr, flow: Self.flow())).name == "fix")
+    }
+
+    @Test func fixedInTheSameSecondAsFindingsDoesNotClearThem() throws {
+        let pr = Self.pr([Self.comment("## Fixed: done", by: "author", at: 0),
+            Self.review("changes", by: "A", at: 0), Self.review("approve", by: "B", at: 60)])
+        #expect(try !Self.holds("approved_current_head", for: pr))
+    }
+
+    @Test func liveCommentWithoutAssociationFailsTheMergeRead() async throws {
+        let f = try await MergeHeadPinFixture.make()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try ReviewCommentsFixture.write([PullRequestComment(author: "A", authorAssociation: nil,
+            body: "## Review: changes (head \(f.pr.headSha))", createdAt: Self.epoch),
+            Self.review("approve", by: "B", at: 60, head: f.pr.headSha)], root: f.root)
+        let id = try await f.start(checks: [], timeout: .seconds(5))
+        let job = try await f.finished(id)
+        #expect(job.status == .failed)
+        #expect(job.detail?.contains("without its author's association") == true)
+        #expect(!FileManager.default.fileExists(atPath: f.action.path))
     }
 
     @Test(arguments: ["changes", "blocked", "clear", "empty", "read failure", "malformed"])

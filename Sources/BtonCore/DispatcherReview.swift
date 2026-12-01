@@ -10,7 +10,8 @@ extension Dispatcher {
         return ReviewTarget(number: pr.number, head: pr.headSha,
                             headings: flow.map { DispatchPlanner.commentHeadings(for: candidate.move, flow: $0) } ?? [],
                             clearLabels: flow.map { DispatchPlanner.clearedLabels(for: candidate.move, flow: $0) },
-                            rules: flow.map { ReviewRules(pr: pr, flow: $0) }, poster: candidate.move.owner)
+                            rules: flow.map { ReviewRules(pr: pr, flow: $0) }, poster: candidate.move.owner,
+                            carriedHeads: pr.carriedHeads)
     }
 
     /// A command's end: exit 2 on a review is "unavailable", never a verdict: nothing is posted, and
@@ -90,21 +91,27 @@ extension Dispatcher {
     /// would be written over it (bton #5: kazu #968). Nil for a rejection or a decision. A failed
     /// read posts nothing either. The standing review leaves the PR with its author's fix move.
     func rejectionSince(_ job: Job, approving body: String, review: ReviewTarget) async -> String? {
-        guard let rules = review.rules,
-              let parsed = FlowEngine.review(fromFirstLine: FlowEngine.firstLine(of: body), headings: review.headings),
-              parsed.verdict == .approve, parsed.heading != rules.decisionHeading else { return nil }
+        guard let parsed = FlowEngine.review(fromFirstLine: FlowEngine.firstLine(of: body), headings: review.headings),
+              parsed.verdict == .approve else { return nil }
+        // A job started before this check knows no rules to read the comments by: its approve
+        // waits for a person's Retry, which starts the review again with them.
+        guard let rules = review.rules else {
+            return "an approve from a job started by an older Bton is not posted unchecked; press Retry to review again"
+        }
+        guard parsed.heading != rules.decisionHeading else { return nil }
         let comments: [PullRequestComment]
         do {
-            comments = try await github.pullRequestComments(repo: job.key.repo, number: review.number).map {
-                PullRequestComment(author: $0.author, authorAssociation: $0.authorAssociation, body: $0.body, createdAt: $0.createdAt)
+            guard let read = FlowEngine.gateComments(try await github.pullRequestComments(repo: job.key.repo, number: review.number)) else {
+                return "could not re-read the PR's reviews before posting an approve: a comment came without its author's association; nothing posted"
             }
+            comments = read
         } catch {
             return "could not re-read the PR's reviews before posting an approve; nothing posted"
         }
-        let head = review.head.lowercased()
+        let heads = [review.head] + (review.carriedHeads ?? [])
         let standing = FlowEngine.standingRejection(
             in: FlowEngine.reviews(in: comments, rules: rules), fixedAt: FlowEngine.latestFixed(in: comments, fixed: rules.fixed),
-            decisionHeading: rules.decisionHeading, except: review.poster, countsForHead: { head.hasPrefix($0.head) })
+            decisionHeading: rules.decisionHeading, except: review.poster, countsForHead: { FlowEngine.counts($0, heads: heads) })
         return standing.map { "\(Self.reviewsChanged)\($0.author ?? "a reviewer")'s \($0.verdict) on this head stands; the approve was not posted" }
     }
 

@@ -151,18 +151,35 @@ public enum FlowEngine {
 
     /// The newest changes or blocked that still stands against an approve: each reviewer's latest
     /// review, a rejection of this head (`countsForHead`), with no `fixed` and no approving decision
-    /// after it. One approve never overrules another reviewer's findings (bton #5: kazu #968
-    /// merged over two blocking findings). `except` leaves out the reviewer about to post.
+    /// of this head strictly after it (one in the same second does not clear it). One approve never
+    /// overrules another reviewer's findings (bton #5: kazu #968 merged over two blocking
+    /// findings). `except` leaves out the reviewer about to post.
     static func standingRejection(in reviews: [Review], fixedAt: Date?, decisionHeading: String?, except: String? = nil,
                                   countsForHead: (Review) -> Bool) -> Review? {
-        let cleared = ([fixedAt] + reviews.filter { $0.heading == decisionHeading && $0.verdict == .approve }.map(\.createdAt))
-            .compactMap { $0 }.max()
+        let decisions = reviews.filter { $0.heading == decisionHeading && $0.verdict == .approve && countsForHead($0) }
+        let cleared = ([fixedAt] + decisions.map(\.createdAt)).compactMap { $0 }.max()
         var latestByAuthor: [String: Review] = [:]
         for review in reviews where review.heading != decisionHeading { latestByAuthor[review.author?.lowercased() ?? ""] = review }
         if let except { latestByAuthor[except.lowercased()] = nil }
         return latestByAuthor.values.filter { review in
-            review.verdict != .approve && countsForHead(review) && cleared.map { review.createdAt > $0 } ?? true
+            review.verdict != .approve && countsForHead(review) && cleared.map { review.createdAt >= $0 } ?? true
         }.max { $0.createdAt < $1.createdAt }
+    }
+
+    /// Whether `review` counts for a head whose ids are `heads` (the head, then the commits it
+    /// carries): an approval by its whole id, a rejection by the digits it gives (`Facts.countsForHead`).
+    static func counts(_ review: Review, heads: [String]) -> Bool {
+        let ids = heads.map { $0.lowercased() }
+        return review.verdict == .approve ? ids.contains(review.head) : ids.contains { $0.hasPrefix(review.head) }
+    }
+
+    /// Comments read live for a gate, or nil when one lacks its author's association: an
+    /// association GitHub left out cannot be shown untrusted, so the read says nothing.
+    static func gateComments(_ comments: [IssueComment]) -> [PullRequestComment]? {
+        guard comments.allSatisfy({ $0.authorAssociation != nil }) else { return nil }
+        return comments.map {
+            PullRequestComment(author: $0.author, authorAssociation: $0.authorAssociation, body: $0.body, createdAt: $0.createdAt)
+        }
     }
 
     /// The PR's review round for me: the newest counting review or decision by someone else, as
@@ -532,10 +549,7 @@ public enum FlowEngine {
         /// read. A rejection counts by the digits it gives, as it always did: one taken for the
         /// wrong commit holds the PR or sends it to its fix or its decision and approves nothing,
         /// and whoever can push to a PR can bring a rejection on it anyway.
-        func countsForHead(_ review: Review) -> Bool {
-            let ids = ([pr.headSha] + pr.carriedHeads).map { $0.lowercased() }
-            return review.verdict == .approve ? ids.contains(review.head) : ids.contains { $0.hasPrefix(review.head) }
-        }
+        func countsForHead(_ review: Review) -> Bool { FlowEngine.counts(review, heads: [pr.headSha] + pr.carriedHeads) }
 
         func holds(_ predicate: String) -> Bool {
             // Empty parts are kept, so "draft:" is malformed rather than "draft", and "" cannot trap.
