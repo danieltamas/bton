@@ -40,17 +40,31 @@ extension Engine {
         let revision = (issueRevisions[slug] ?? 0) + 1
         issueRevisions[slug] = revision
         let started = Date.now
-        var issues: [OpenIssue] = [], after: String?
+        var issues: [OpenIssue] = [], after: String?, untriaged: String?
         for page in 1...pages {
             do {
                 let read = try await github.openIssues(repo: repo, after: after)
                 issues += read.issues
                 after = read.nextPage
+                if page == 1 { untriaged = read.untriagedNext }
             } catch {
                 log("\(repo): issues page \(page) not read: \(error.localizedDescription)")
                 return false
             }
             if after == nil { break }
+        }
+        // The first page holds 100 issues to triage; a repo with more reads the rest, so the
+        // Triage tab never misses an old one (bton #3).
+        for page in 2...Self.issuePageCap {
+            guard let cursor = untriaged else { break }
+            do {
+                let read = try await github.untriagedIssues(repo: repo, after: cursor)
+                issues += read.issues
+                untriaged = read.untriagedNext
+            } catch {
+                log("\(repo): issues to triage, page \(page) not read: \(error.localizedDescription)")
+                return false
+            }
         }
         // One copy per issue, the first, before the rereads: a second copy would outlive a reread that found it closed.
         var seen = Set<Int>()

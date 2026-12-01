@@ -74,10 +74,13 @@ public struct OpenIssues: Sendable {
     public let issues: [OpenIssue]
     /// The cursor after the last issue read of the main connection; nil on the last page.
     public var nextPage: String?
+    /// The cursor after the first page's 100 issues to triage, when GitHub's search holds more.
+    public var untriagedNext: String?
 
-    public init(issues: [OpenIssue], nextPage: String? = nil) {
+    public init(issues: [OpenIssue], nextPage: String? = nil, untriagedNext: String? = nil) {
         self.issues = issues
         self.nextPage = nextPage
+        self.untriagedNext = untriagedNext
     }
 }
 
@@ -279,14 +282,16 @@ public enum IssueAsks {
 extension GitHubClient {
     /// One GraphQL query per page: 50 open issues updated last, each with its latest 20 comments,
     /// and on the first page apart from them the open issues at `stage:ready` or
-    /// `stage:in-progress`, which a quiet repo's oldest ready issue would otherwise fall out of.
+    /// `stage:in-progress`, which a quiet repo's oldest ready issue would otherwise fall out of,
+    /// and up to 100 open issues at no settled stage, the Triage tab's, however old (bton #3).
     /// `after` is the previous page's `nextPage`.
     public func openIssues(repo: String, after: String? = nil) async throws -> OpenIssues {
         let parts = repo.split(separator: "/").map(String.init)
         guard parts.count == 2 else { return OpenIssues(issues: []) }
         // -f for the strings (a repo named "123" stays text); -F for the Boolean.
         var arguments = ["api", "graphql", "-f", "owner=\(parts[0])", "-f", "name=\(parts[1])",
-                         "-F", "firstPage=\(after == nil)", "-f", "query=\(Self.openIssuesQuery)"]
+                         "-F", "firstPage=\(after == nil)", "-f", "untriaged=\(Self.untriagedSearch(repo: repo))",
+                         "-f", "query=\(Self.openIssuesQuery)"]
         if let after { arguments += ["-f", "after=\(after)"] }
         return try Self.decodeOpenIssues(try await gh(arguments), repo: repo)
     }
@@ -314,22 +319,65 @@ extension GitHubClient {
     \(issueFields)
       }
     }
-    query($owner: String!, $name: String!, $after: String, $firstPage: Boolean!) {
+    query($owner: String!, $name: String!, $after: String, $firstPage: Boolean!, $untriaged: String!) {
       repository(owner: $owner, name: $name) {
         issues(states: OPEN, first: 50, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } ...Fields }
         ready: issues(states: OPEN, labels: ["stage:ready"], first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $firstPage) { ...Fields }
         inProgress: issues(states: OPEN, labels: ["stage:in-progress"], first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $firstPage) { ...Fields }
       }
+      untriaged: search(type: ISSUE, query: $untriaged, first: 100) @include(if: $firstPage) { ...Untriaged }
+    }
+    \(untriagedFragment)
+    """
+
+    static let untriagedFragment = """
+    fragment Untriaged on SearchResultItemConnection {
+      pageInfo { hasNextPage endCursor }
+      nodes { ... on Issue {
+    \(issueFields)
+      } }
     }
     """
+
+    /// The issues to triage past the first page's 100, a search page each.
+    static let untriagedQuery = """
+    query($untriaged: String!, $after: String!) {
+      untriaged: search(type: ISSUE, query: $untriaged, first: 100, after: $after) { ...Untriaged }
+    }
+    \(untriagedFragment)
+    """
+
+    /// The next 100 open issues at no settled stage after `after` (an `untriagedNext`).
+    public func untriagedIssues(repo: String, after: String) async throws -> OpenIssues {
+        let data = try await gh(["api", "graphql", "-f", "untriaged=\(Self.untriagedSearch(repo: repo))",
+                                 "-f", "after=\(after)", "-f", "query=\(Self.untriagedQuery)"])
+        let search = try Self.issueDecoder.decode(UntriagedResponse.self, from: data).data.untriaged
+        return OpenIssues(issues: search.nodes.compactMap(\.row).map { Self.issue(from: $0, repo: repo) },
+                          untriagedNext: search.pageInfo?.next)
+    }
+
+    private struct UntriagedResponse: Decodable {
+        struct Payload: Decodable { let untriaged: SearchResponse.Nodes }
+        let data: Payload
+    }
+
+    /// GitHub's search for the repo's open issues at no settled stage: the Triage tab's rows. The
+    /// search index can lag a label by seconds; each row's own labels still decide where it shows.
+    static func untriagedSearch(repo: String) -> String {
+        (["repo:\(repo)", "is:issue", "is:open"] + IssueTriage.settledStages.sorted().map { "-label:\(IssueTriage.stagePrefix)\($0)" })
+            .joined(separator: " ")
+    }
 
     private struct IssuesResponse: Decodable {
         struct Author: Decodable { let login: String }
         struct Nodes<Node: Decodable>: Decodable { let nodes: [Node] }
-        struct Payload: Decodable { let repository: Repository }
+        struct Payload: Decodable { let repository: Repository; let untriaged: SearchResponse.Nodes? }
         struct Repository: Decodable { let issues: Page, ready: Nodes<Row>?, inProgress: Nodes<Row>? }
         struct Page: Decodable { let pageInfo: PageInfo?; let nodes: [Row] }
-        struct PageInfo: Decodable { let hasNextPage: Bool; let endCursor: String? }
+        struct PageInfo: Decodable {
+            let hasNextPage: Bool; let endCursor: String?
+            var next: String? { hasNextPage ? endCursor : nil }
+        }
         struct Row: Decodable {
             let number: Int, title: String, url: URL, createdAt: Date, body: String, authorAssociation: String
             let updatedAt: Date?
@@ -358,13 +406,14 @@ extension GitHubClient {
     }
 
     public static func decodeOpenIssues(_ data: Data, repo: String) throws -> OpenIssues {
-        let repository = try Self.issueDecoder.decode(IssuesResponse.self, from: data).data.repository
+        let payload = try Self.issueDecoder.decode(IssuesResponse.self, from: data).data
+        let repository = payload.repository
         var seen = Set<Int>()
-        let rows = (repository.issues.nodes + (repository.ready?.nodes ?? []) + (repository.inProgress?.nodes ?? []))
+        let untriaged = payload.untriaged?.nodes.compactMap(\.row) ?? []
+        let rows = (repository.issues.nodes + (repository.ready?.nodes ?? []) + (repository.inProgress?.nodes ?? []) + untriaged)
             .filter { seen.insert($0.number).inserted }
-        let page = repository.issues.pageInfo
         return OpenIssues(issues: rows.map { issue(from: $0, repo: repo) },
-                          nextPage: page?.hasNextPage == true ? page?.endCursor : nil)
+                          nextPage: repository.issues.pageInfo?.next, untriagedNext: payload.untriaged?.pageInfo?.next)
     }
 
     static var issueDecoder: JSONDecoder {
@@ -435,7 +484,7 @@ extension GitHubClient {
     private struct SearchResponse: Decodable {
         struct Payload: Decodable { let search: Nodes }
         /// A pull request in the answer comes as `{}` (no issue fields): it decodes as nil.
-        struct Nodes: Decodable { let nodes: [Node] }
+        struct Nodes: Decodable { let pageInfo: IssuesResponse.PageInfo?; let nodes: [Node] }
         struct Node: Decodable {
             let row: IssuesResponse.Row?
             init(from decoder: Decoder) throws { row = try? IssuesResponse.Row(from: decoder) }
