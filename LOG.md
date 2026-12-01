@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.43.1 (2026-12-01)
 
 **Bton no longer keeps the shell's Xcode setting.** `open` hands an app the environment of the shell that runs it, so a Bton installed from a shell with `DEVELOPER_DIR` set ran every git with that Xcode. Once that Xcode moved, every git failed with "missing DEVELOPER_DIR path": no lease was held, so agents waited minutes to start, and the footer said the repos needed you. Bton now drops `DEVELOPER_DIR`, `SDKROOT` and `TOOLCHAINS` as it starts, so it finds its own Xcode as when opened from Finder, however it was launched: by the installer, by an update, or by Restart.
 
