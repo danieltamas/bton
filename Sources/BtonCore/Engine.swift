@@ -1251,8 +1251,14 @@ public actor Engine {
             }
             // Under the lease, every comment of the issue, not the read's last 20: a notice another
             // Mac posted a moment ago, or one older than twenty comments, is seen and not posted again.
-            guard let comments = try? await github.issueComments(repo: repo, number: issue.number),
-                  Staleness.notice(for: issue.with(comments: comments), stale: stale, askedOfMe: askedOfMe)?.marker == notice.marker else {
+            // A read that failed decides nothing: the notice is still owed and tried again next sync
+            // (the set is saved, so a key left here would hold it back for good).
+            guard let comments = try? await github.issueComments(repo: repo, number: issue.number) else {
+                noticed.remove("\(remembered) \(notice.marker)")
+                try? await dispatcher.leases.release(lease)
+                continue
+            }
+            guard Staleness.notice(for: issue.with(comments: comments), stale: stale, askedOfMe: askedOfMe)?.marker == notice.marker else {
                 log("\(repo)#\(issue.number): \(notice.marker) not posted, the issue changed since the read")
                 try? await dispatcher.leases.release(lease)
                 continue
