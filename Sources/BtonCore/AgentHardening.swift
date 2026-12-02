@@ -157,7 +157,8 @@ public enum AgentHardening {
             let line = "Your scratch directory is \(scratch): put notes and temporary files there, not in /tmp."
             if !ownPrompt.contains(line) { ownPrompt += " " + line }
         }
-        argv += ["--append-system-prompt", ownPrompt, "--settings", lockedSandbox(settings, allowing: helpers == nil ? [] : [Helpers.tool, Helpers.graphTool], working: worktree)]
+        argv += ["--append-system-prompt", ownPrompt, "--settings", lockedSandbox(settings, allowing: helpers == nil ? [] : [Helpers.tool, Helpers.graphTool], working: worktree,
+                                                                                     graphFirst: !denied.contains("Bash") || helpers != nil ? Helpers.serverPath : nil)]
         var seen = Set<String>()
         return argv + ["--disallowedTools"] + denied.filter { seen.insert($0).inserted } + positional
     }
@@ -181,7 +182,9 @@ public enum AgentHardening {
     /// Grep and Glob tools by a permission rule. The one holding `working`, the job's worktree
     /// (the author's own tree, or one beneath a clone kept in Documents), is not: the agent
     /// must read its job.
-    static func lockedSandbox(_ settings: String?, allowing tools: [String] = [], working: String? = nil) -> String {
+    /// `graphFirst`: the CLI that answers the gate (`GraphFirst`), given only when the session can
+    /// ask the graph (a shell, or Bton's graph tool): a session with neither would be refused for good.
+    static func lockedSandbox(_ settings: String?, allowing tools: [String] = [], working: String? = nil, graphFirst cli: String? = nil) -> String {
         let text = settings.flatMap { $0.hasPrefix("/") ? try? String(contentsOfFile: $0, encoding: .utf8) : $0 }
         var object = text.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] } ?? [:]
         var sandbox = object["sandbox"] as? [String: Any] ?? [:]
@@ -204,10 +207,14 @@ public enum AgentHardening {
         }
         object["permissions"] = permissions
         // Graph-first (`GraphFirst`): the first tree search waits until the agent asked the graph.
-        if let cli = Helpers.serverPath {
+        if let cli {
             var hooks = object["hooks"] as? [String: Any] ?? [:]
+            // Single-quoted for the shell, a quote in the path written as '\''.
+            let quoted = "'" + cli.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
             let gate: [String: Any] = ["matcher": "Grep|Glob|Bash",
-                                       "hooks": [["type": "command", "command": "'\(cli)' graph-first", "timeout": 10]]]
+                                       "hooks": [["type": "command", "command": "\(quoted) graph-first", "timeout": 10]]]
+            // A template that turned hooks off would turn the gate off with them.
+            object["disableAllHooks"] = false
             let existing = hooks["PreToolUse"] as? [[String: Any]] ?? []
             if !existing.contains(where: { NSDictionary(dictionary: $0).isEqual(to: gate) }) { hooks["PreToolUse"] = existing + [gate] }
             object["hooks"] = hooks

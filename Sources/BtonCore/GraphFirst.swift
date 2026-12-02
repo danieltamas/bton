@@ -27,8 +27,23 @@ public enum GraphFirst {
         guard searchesTree(tool: tool, input: input["tool_input"] as? [String: Any] ?? [:]),
               hasGraph(above: cwd) else { return .allow }
         // A transcript that cannot be read lets the search through.
-        guard let asked = GraphUse.queries(inClaudeSessionFile: URL(fileURLWithPath: transcript)), asked == 0 else { return .allow }
-        return Verdict(allowed: false, message: refusal)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: transcript)) else { return .allow }
+        let asked = SessionTranscript.entries(in: data, limit: .max).contains { entry in
+            switch entry.kind {
+            case .tool(name: "Bash"): return asksGraph(entry.text)
+            case .tool(name: Helpers.graphTool): return true
+            default: return false
+            }
+        }
+        return asked ? .allow : Verdict(allowed: false, message: refusal)
+    }
+
+    /// A command that runs a graph query, not one that only names it (`echo graphify-src`,
+    /// `command -v graphify-src`): the program at a command's start, also by path, after `cd`.
+    static func asksGraph(_ command: String) -> Bool {
+        let start = #"(^|[;&|(]\s*|\bcd\s+\S+\s*(&&|;)\s*)\s*"#
+        let program = #"(\S*/)?(graphify-src|graphify\s+(explain|query|path|affected))(\s|$)"#
+        return command.range(of: start + program, options: .regularExpression) != nil
     }
 
     /// Grep and Glob, and a Bash command that starts with a tree search.
