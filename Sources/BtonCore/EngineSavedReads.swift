@@ -31,6 +31,9 @@ struct SavedReads: Codable {
     var fullIssueRead: IssueRead?
     var issueDeltaFrom: Date?
     var facts: Facts?
+    /// The stale notices this Mac posted, still open: without them the first sync after a launch
+    /// claimed a lease and read every comment of each stale item to find its notice (kazu 9.4-10 s).
+    var noticed: [String]?
 
     /// `~/.bton/reads/<owner>__<repo>.json`.
     static func url(slug: String, home: BtonHome) -> URL {
@@ -56,6 +59,7 @@ extension Engine {
             if let reads = saved.wholeReads { wholeReads[slug] = reads }
             if let read = saved.fullIssueRead { fullIssueReads[slug] = (read.at, read.complete, read.pages) }
             if let from = saved.issueDeltaFrom { issueDeltaFrom[slug] = from }
+            noticed.formUnion(saved.noticed ?? [])
             if let facts = saved.facts {
                 var state = featureStates[slug] ?? FeatureState()
                 state.registryHash = facts.registryHash
@@ -77,6 +81,13 @@ extension Engine {
         saved.wholeReads = wholeReads[slug]
         saved.fullIssueRead = fullIssueReads[slug].map { .init(at: $0.at, complete: $0.complete, pages: $0.pages) }
         saved.issueDeltaFrom = issueDeltaFrom[slug]
+        // A notice key starts "<repo>#<number> ": only those of items still open are kept.
+        let open = Set((openIssues[slug] ?? []).map(\.number) + (lastReads[slug]?.pullRequests ?? []).map(\.number))
+        saved.noticed = noticed.filter { key in
+            guard key.lowercased().hasPrefix(slug + "#"),
+                  let number = Int(key.dropFirst(slug.count + 1).prefix { $0.isNumber }) else { return false }
+            return open.contains(number)
+        }.sorted()
         saved.facts = featureStates[slug].map {
             .init(registryHash: $0.registryHash, facts: $0.facts, factsAt: $0.factsAt, allFactsAt: $0.allFactsAt)
         }

@@ -59,7 +59,7 @@ public actor Engine {
     private var labelReadAt: [String: Date] = [:]
     private var assigned: Set<String> = []
     /// Stale notices posted by this instance, so one lagging read never posts one twice.
-    private var noticed: Set<String> = []
+    var noticed: Set<String> = []
     /// A failed price refresh waits an hour, not one tick, before the next try.
     private var lastPriceAttempt: Date?
     private var lastPrune: Date?
