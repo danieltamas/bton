@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.44.0 (2026-12-02)
 
 **A sync takes seconds instead of minutes, and a New issue turn no longer waits for one.** On kazu a sync took 80 to 200 s, and a turn sent while one ran waited for all of it: 45 s before its agent started, on 2026-12-02. Every job that ends starts a sync, so one was almost always running. Four reads did the same work every time. The release dates of a feature's merges took one git per merge commit (23-35 s): two reads of the release branch now date them all in a tenth of a second. The facts of every issue and PR the feature registry links took 52-64 s: a due read now asks only for those that can still change (open, reopened, never read), 7 s, and reads all of them every 6 hours. The 171 open issues with their comments and events took 25-61 s: while the last full read reached every open issue and is under 30 minutes old, a sync reads only the issues changed since, and the open numbers to catch one deleted or transferred, about 2 s. Load more, a list with pages left, a failed read and the 30-minute mark read everything as before. A turn sent during a sync now starts at once from the last read when it is fresh; the two never start jobs together. A sync of 20 s or more logs where its time went, and a turn that still waited says for how long. One change shows on the Features page: a merge brought to main by a later merge (develop into main) now gets its release date. Before, most of them got none (51 of 80 sampled on kazu), so their features showed in develop instead of live.
 
