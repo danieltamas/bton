@@ -5,8 +5,8 @@ import Foundation
 /// word index of the code graph's symbols, the files and the graph memory, which Bton updates on
 /// every sync from the files that changed (`refreshIndex`). Measured on 108 kazu issues against
 /// the files their PRs changed, on a tree from before those PRs (2026-12-02): the right file
-/// first for 61%, in the first 6 for 81%, 143 ms a question; the graph's own query found it in
-/// the first 6 for 64% of the issue titles, at 2.2 s.
+/// first for 65%, in the first 6 for 82%, p50 0.5-0.66 s at load averages 17-41; the graph's own
+/// query found it in the first 6 for 64% of the issue titles, at 2.2 s.
 public enum GraphSearch {
     public static let program = "graphify-src"
     /// The question and what else the job knows (an issue's body, a PR's files), as Bton runs it

@@ -841,7 +841,10 @@ actor Dispatcher {
             if let file = ClaudeSessions.sessionFile(id: id, worktree: worktree), let count = GraphUse.queries(inClaudeSessionFile: file) { return count }
             return GraphUse.queries(inCodexWorktree: worktree, from: start, to: end)
         }.value
-        return count.map(String.init) ?? "unknown"
+        // Bton's own query before the agent started counts as one: the agent began from it.
+        let preRun = FileManager.default.fileExists(atPath: jobs.graphAskedURL(id).path) ? 1 : 0
+        if let count { return String(count + preRun) }
+        return preRun > 0 ? "1" : "unknown"
     }
 
     /// The agent's own session plus every codex run inside its worktree, so a Claude agent that
