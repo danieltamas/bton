@@ -34,22 +34,16 @@ public struct FeatureGit: Sendable, Equatable {
             let hasRelease = try await exists(release, clone: clone, runner: runner)
             let hasBase = try await exists(develop, clone: clone, runner: runner)
             if hasRelease {
-                git.onRelease = Set(try await lines(["rev-list", release], clone: clone, runner: runner))
+                // Two reads of <to>'s history, dated in memory: one git per merge commit took 35 s
+                // a sync on kazu (1,160 linked items, 2026-12-02); these take a tenth of a second.
+                let graph = try await lines(["rev-list", "--parents", release], clone: clone, runner: runner)
+                let chain = try await lines(["log", "--first-parent", "--format=%H %ct", release], clone: clone, runner: runner)
+                git.onRelease = Set(graph.compactMap { $0.split(separator: " ").first.map(String.init) })
+                let asked = Set(commits.filter { git.onRelease.contains($0) && Self.isSHA($0) })
+                git.releasedAt = Self.releaseDates(graph: graph, firstParents: chain).filter { asked.contains($0.key) }
             }
             if hasBase {
                 git.onBase = Set(try await lines(["rev-list", develop], clone: clone, runner: runner))
-            }
-            let firstParent = hasRelease ? Set(try await lines(["rev-list", "--first-parent", release], clone: clone, runner: runner)) : []
-            for sha in commits where git.onRelease.contains(sha) && Self.isSHA(sha) {
-                // A merge made on <to> itself dates itself; one brought in by a later merge (develop into
-                // main) is dated by the oldest first-parent commit of <to> that descends from it.
-                let last = firstParent.contains(sha)
-                    ? try await lines(["show", "-s", "--format=%H:%ct", sha], clone: clone, runner: runner).last
-                    : try await lines(["log", "--first-parent", "--ancestry-path", "--format=%H:%ct", "\(sha)..\(release)"],
-                                      clone: clone, runner: runner).last
-                if let seconds = last?.split(separator: ":").last.flatMap({ TimeInterval($0) }) {
-                    git.releasedAt[sha] = Date(timeIntervalSince1970: seconds)
-                }
             }
             if from != to, hasRelease, from == base ? hasBase : try await exists("refs/remotes/origin/\(from)", clone: clone, runner: runner) {
                 let ahead = try await lines(["log", "--format=%ct", "\(release)..refs/remotes/origin/\(from)"], clone: clone, runner: runner)
@@ -76,6 +70,32 @@ public struct FeatureGit: Sendable, Equatable {
         case 1: return false
         default: throw Failure(command: "rev-parse", reason: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+    }
+
+    /// Each commit of <to>, dated by the oldest first-parent commit of <to> that contains it: a
+    /// merge made on <to> itself dates itself; one brought in by a later merge (develop into main)
+    /// takes that merge's date. `graph` is `rev-list --parents` ("sha parent..."), `firstParents`
+    /// is `log --first-parent --format="%H %ct"`, both newest first. Walking the first-parent chain
+    /// oldest first, each step dates what it brought that no earlier step reached.
+    static func releaseDates(graph: [String], firstParents: [String]) -> [String: Date] {
+        var parents: [String: [String]] = [:]
+        for line in graph {
+            let fields = line.split(separator: " ").map(String.init)
+            if let sha = fields.first { parents[sha] = Array(fields.dropFirst()) }
+        }
+        var dated: [String: Date] = [:]
+        for line in firstParents.reversed() {
+            let fields = line.split(separator: " ")
+            guard fields.count == 2, let seconds = TimeInterval(fields[1]) else { continue }
+            let date = Date(timeIntervalSince1970: seconds)
+            var stack = [String(fields[0])]
+            while let sha = stack.popLast() {
+                guard dated[sha] == nil else { continue }
+                dated[sha] = date
+                stack += parents[sha] ?? []
+            }
+        }
+        return dated
     }
 
     static func isSHA(_ text: String) -> Bool {
