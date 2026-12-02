@@ -315,7 +315,8 @@ public struct JobStore: Sendable {
     public func logURL(_ id: UUID) -> URL { directory.appendingPathComponent("\(id.uuidString).log") }
 
     /// Written by Bton when it asked the code graph for this session before the agent started
-    /// (`GraphSearch.preRun`): the graph-first gate's proof, which no prompt text can forge.
+    /// (`GraphSearch.preRun`): the graph-first gate's proof, which no prompt text can forge. It
+    /// holds the files the answer ranked, one a line, to check against the files the job changed.
     public func graphAskedURL(_ session: UUID) -> URL { directory.appendingPathComponent("\(session.uuidString).graph-asked") }
 
     /// The whole session as one Markdown file (`SessionExport`): the log, the prompt, every

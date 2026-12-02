@@ -155,6 +155,22 @@ struct GraphSearchAcceptanceTests {
         #expect(first.jobs.isEmpty && second.jobs.isEmpty)
     }
 
+    @Test func rankedFilesAreTheSlicesThenTheMoreLinesOnceEach() {
+        let answer = """
+            graphify-src: 3 files; index of 69cf6843, 0 min old; 40 ms
+
+            ### src/a.ts:22-27  handleA()
+              used by: src/b.ts, src/c.ts
+              past work: #12
+                22\timport x from './x';
+            ### src/b.ts:1-3
+            More:
+              src/c.ts:9  helper()
+              src/a.ts:40  other()
+            """
+        #expect(GraphSearch.rankedFiles(in: answer) == ["src/a.ts", "src/b.ts", "src/c.ts"])
+    }
+
     @Test func aNewIssueQuestionCarriesTheRequestedConversation() async throws {
         let f = try IssuePagingEngineFixture.make()
         defer { f.remove() }

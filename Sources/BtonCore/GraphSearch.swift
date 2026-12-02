@@ -92,6 +92,18 @@ public enum GraphSearch {
             """
     }
 
+    /// The files an answer ranked, in order (its `### path:lines` slices, then the `More:` lines):
+    /// kept per job, so the files its PR changed can be checked against them.
+    public static func rankedFiles(in answer: String) -> [String] {
+        var files: [String] = []
+        for line in answer.split(separator: "\n") {
+            guard let match = line.firstMatch(of: /^(?:### |  )(\S+?):\d+/) else { continue }
+            let path = String(match.1)
+            if !files.contains(path) { files.append(path) }
+        }
+        return files
+    }
+
     /// The tag around a pre-run answer; in a session's prompt it counts as its graph query for
     /// the graph-first gate: the rule is graph first, and the agent starts from the graph's answer.
     public static let marker = "bton-graph-answer"
