@@ -204,10 +204,12 @@ def index_memory(db, memory_dir):
 
 
 def build_index(root, graph, full):
-    """One writer at a time per index (a lock beside it): two updates at once would each copy the
-    old index and the second rename would drop the first's work."""
+    """One writer at a time per index: two updates at once would each copy the old index and the
+    second rename would drop the first's work. The lock sits beside the graph folder, not in it:
+    Bton replaces a store folder whole when it publishes a rebuild."""
     import fcntl
-    with open(os.path.join(os.path.dirname(graph), "index.lock"), "w") as lock:
+    folder = os.path.realpath(os.path.dirname(graph))
+    with open(os.path.join(os.path.dirname(folder), f".{os.path.basename(folder)}.index.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return update_index(root, graph, full)
 
@@ -300,37 +302,92 @@ def update_index(root, graph, full):
 # MARK: query
 
 OVERLAY_LIMIT = 200
-SYMBOL = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:pub\s+)?(?:async\s+)?"
-                    r"(?:function\*?|class|interface|type|enum|def|const|let|var|fn|func|struct|impl|protocol)\s+([A-Za-z_$][\w$]*)")
+OVERLAY_FILE_BYTES = 1_000_000
+OVERLAY_TOTAL_BYTES = 8_000_000
+SYMBOL = re.compile(r"^\s*(?:(?:export|default|pub(?:\([^)]*\))?|public|private|protected|internal|fileprivate|open|static|"
+                    r"final|abstract|override|async|unsafe|extern|mutating|@\w+)\s+)*"
+                    r"(?:function\*?|class|interface|type|enum|def|const|let|var|fn|func|struct|impl|protocol|extension|trait|mod)"
+                    r"\s+([A-Za-z_$][\w$]*)")
+
+
+def git_lines(root, *args):
+    """NUL-separated git output as paths, or None when git failed (a commit this clone lacks)."""
+    out = subprocess.run(["git", "-C", root, *args], capture_output=True)
+    if out.returncode != 0:
+        return None
+    return [p.decode("utf-8", "surrogateescape") for p in out.stdout.split(b"\0") if p]
+
+
+def overlay_chunks(text):
+    """Chunks for a file read at question time: each declaration the pattern finds, then fixed
+    windows over every line no chunk covers, so no edited code is left out of the search."""
+    lines = text.splitlines()
+    symbols = [(i + 1, m.group(1)) for i, line in enumerate(lines) if (m := SYMBOL.match(line))]
+    chunks = chunk_file("", text, symbols)
+    covered = set(range(1, min(30, len(lines)) + 1))
+    for start, _symbol, _chunk in chunks[1:]:
+        covered.update(range(start, min(start + CHUNK_LINES, len(lines) + 1)))
+    start = None
+    for n in range(1, len(lines) + 2):
+        if n <= len(lines) and n not in covered:
+            start = n if start is None else start
+            if n - start + 1 < CHUNK_LINES:
+                continue
+        if start is not None:
+            end = n if n <= len(lines) and n not in covered else n - 1
+            chunks.append((start, "", "\n".join(lines[start - 1:end])))
+            start = None
+    return chunks
 
 
 def overlay(db, root, commit):
     """The files this tree changed since the indexed commit (a PR branch, an agent's own edits,
     staged or not, new files), chunked in memory in place of their indexed rows: what an agent
-    finds is the code in front of it. Returns the changed paths (deleted ones too) and a note."""
-    if not commit:
-        return set(), ""
-    listed = git(root, "diff", "--name-only", commit, "--").splitlines() + git(root, "ls-files", "--others", "--exclude-standard").splitlines()
-    changed = {p for p in listed if SOURCE_EXT.search(p)}
-    if not changed:
-        return set(), ""
-    if len(changed) > OVERLAY_LIMIT:
-        return set(), f"; {len(changed)} files changed here since, past {OVERLAY_LIMIT}: they are searched as indexed"
+    finds is the code in front of it. Returns the changed paths (deleted ones too), the deleted
+    ones, and a note for the header."""
     db.execute("ATTACH ':memory:' AS fresh")
+    db.execute("CREATE TABLE fresh.replaced (path TEXT PRIMARY KEY)")
     db.execute("CREATE VIRTUAL TABLE fresh.overlay USING fts5(path UNINDEXED, line UNINDEXED, symbol UNINDEXED, "
                "pathw, symbolw, commentw, bodyw, tokenize='unicode61 remove_diacritics 2')")
-    for path in changed:
-        try:
-            with open(os.path.join(root, path), encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:
-            continue  # deleted here: its indexed rows are left out, nothing replaces them
-        symbols = [(i + 1, m.group(1)) for i, line in enumerate(text.splitlines()) if (m := SYMBOL.match(line))]
+    if not commit:
+        return set(), set(), ""
+    tracked = git_lines(root, "diff", "--name-only", "--no-renames", "-z", commit, "--")
+    if tracked is None:
+        return set(), set(), "; the indexed commit is not in this clone: files changed here are searched as indexed, search the tree for them"
+    new = git_lines(root, "ls-files", "--others", "--exclude-standard", "-z") or []
+    changed = {p for p in tracked + new if SOURCE_EXT.search(p)}
+    if not changed:
+        return set(), set(), ""
+    if len(changed) > OVERLAY_LIMIT:
+        return set(), set(), f"; {len(changed)} files changed here since, past {OVERLAY_LIMIT}: they are searched as indexed"
+    gone, kept, total = set(), set(), 0
+    for path in sorted(changed):
+        full = os.path.join(root, path)
+        if not os.path.lexists(full):
+            gone.add(path)
+            db.execute("INSERT INTO fresh.replaced VALUES (?)", (path,))
+            continue
+        # Only regular files, and only so many bytes: a generated file or a link to a device
+        # must not stall every question. A file left out keeps its indexed rows.
+        if os.path.islink(full) or not os.path.isfile(full):
+            kept.add(path)
+            continue
+        size = os.path.getsize(full)
+        if size > OVERLAY_FILE_BYTES or total + size > OVERLAY_TOTAL_BYTES:
+            kept.add(path)
+            continue
+        total += size
+        db.execute("INSERT INTO fresh.replaced VALUES (?)", (path,))
+        with open(full, encoding="utf-8", errors="replace") as f:
+            text = f.read()
         pathw = " ".join(words(path))
-        for line, symbol, chunk in chunk_file(path, text, symbols):
+        for line, symbol, chunk in overlay_chunks(text):
             db.execute("INSERT INTO fresh.overlay VALUES (?,?,?,?,?,?,?)",
                        (path, line, symbol, pathw, " ".join(words(symbol)), comment_words(chunk), " ".join(words(chunk))))
-    return changed, f"; {len(changed)} files changed here read fresh"
+    note = f"; {len(changed) - len(kept)} files changed here read fresh"
+    if kept:
+        note += f", {len(kept)} too large or not regular searched as indexed"
+    return changed - kept, gone, note
 
 def fts_query(terms):
     return " OR ".join(f'"{t}"' for t in terms)
@@ -370,7 +427,7 @@ def answer(a, root, graph):
     best_chunk = {}
     meta = dict(db.execute("SELECT key, value FROM meta"))
     commit, built = meta.get("commit"), meta.get("built")
-    fresh, fresh_note = overlay(db, root, commit)
+    fresh, gone_here, fresh_note = overlay(db, root, commit)
     if fresh:
         db.execute("CREATE VIRTUAL TABLE temp.vocab USING fts5vocab(main, chunks, 'row')")
 
@@ -378,7 +435,7 @@ def answer(a, root, graph):
         """The overlay's chunks scored on the index's scale. BM25 inside a table of a few files
         knows no word's rarity, so each chunk is scored by hand with the index's word rarity and
         scaled by the ratio BM25 gives the index's own best chunks for the same question."""
-        n = int(meta.get("chunks") or 1)
+        n = int(meta.get("chunks") or 0) or db.execute("SELECT count(*) FROM chunks").fetchone()[0] or 1
         idf = {}
         for t in query_terms:
             row = db.execute("SELECT doc FROM temp.vocab WHERE term = ?", (t,)).fetchone()
@@ -414,10 +471,11 @@ def answer(a, root, graph):
         per_file = defaultdict(list)
         bm = f"{WEIGHTS[0]}, {WEIGHTS[1]}, {WEIGHTS[2]}, {WEIGHTS[3]}"
         rows = list(db.execute(f"""SELECT c.path, c.line, c.symbol, -bm25(chunks, 0, 0, 0, {bm}) AS s, f.kind
-                                   FROM chunks c JOIN files f ON f.path = c.path WHERE chunks MATCH ? ORDER BY s DESC LIMIT 400""",
+                                   FROM chunks c JOIN files f ON f.path = c.path WHERE chunks MATCH ?
+                                   AND c.path NOT IN (SELECT path FROM fresh.replaced) ORDER BY s DESC LIMIT 400""",
                                (fts_query(query_terms),)))
         if fresh:
-            rows = [r for r in rows if r[0] not in fresh] + fresh_rows(query_terms, rows)
+            rows += fresh_rows(query_terms, rows)
             rows.sort(key=lambda r: -r[3])
         for p, line, symbol, s, kind in rows:
             kinds[p] = kind
@@ -466,6 +524,8 @@ def answer(a, root, graph):
             fused[p] *= 0.4
 
     # A file linked to the top files gets a share of their score, less the more linked it is.
+    for p in gone_here:  # deleted in this tree: no ranking may bring it back (the memory names old paths)
+        fused.pop(p, None)
     top = sorted(fused, key=lambda p: -fused[p])[:10]
     boost = defaultdict(float)
     for p in top:
