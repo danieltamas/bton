@@ -405,15 +405,16 @@ public actor CodeGraphBuilder {
         return .made
     }
 
-    /// The tip with the graph's and the index's modification times: any write to either (a
-    /// publish, a repair, damage) makes a new stamp.
+    /// The tip with the modification times of the graph, the index and the memory's state (written
+    /// when an issue, PR or job report changed): any write to one (a publish, a repair, damage,
+    /// a new comment) makes a new stamp.
     private static func indexStamp(tip: String, store: URL) -> String? {
         let time = { (name: String) -> String? in
             (try? FileManager.default.attributesOfItem(atPath: store.appendingPathComponent(name).path)[.modificationDate] as? Date)
                 .map { String($0.timeIntervalSince1970) }
         }
         guard let graph = time("graph.json"), let index = time("index.sqlite") else { return nil }
-        return "\(tip) \(graph) \(index)"
+        return "\(tip) \(graph) \(index) \(time(GraphMemory.folderName + "/" + GraphMemory.stateName) ?? "-")"
     }
 
     /// `graphify label` on the staging graph: claude -p names every community, and graphify
