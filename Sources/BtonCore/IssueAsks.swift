@@ -381,6 +381,39 @@ extension GitHubClient {
         return (open, closed)
     }
 
+    /// Every open issue's number, 100 a page: what a delta read cannot see leave (a deleted,
+    /// transferred or converted issue has no CLOSED row).
+    public func openIssueNumbers(repo: String) async throws -> Set<Int> {
+        let parts = repo.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return [] }
+        var numbers: Set<Int> = [], after: String?
+        repeat {
+            var arguments = ["api", "graphql", "-f", "owner=\(parts[0])", "-f", "name=\(parts[1])", "-f", "query=\(Self.openNumbersQuery)"]
+            if let after { arguments += ["-f", "after=\(after)"] }
+            let page = try Self.issueDecoder.decode(NumbersResponse.self, from: try await gh(arguments)).data.repository.issues
+            numbers.formUnion(page.nodes.map(\.number))
+            after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : nil
+        } while after != nil
+        return numbers
+    }
+
+    static let openNumbersQuery = """
+    query($owner: String!, $name: String!, $after: String) {
+      repository(owner: $owner, name: $name) {
+        issues(states: OPEN, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { number } }
+      }
+    }
+    """
+
+    private struct NumbersResponse: Decodable {
+        struct Number: Decodable { let number: Int }
+        struct PageInfo: Decodable { let hasNextPage: Bool; let endCursor: String? }
+        struct Issues: Decodable { let pageInfo: PageInfo; let nodes: [Number] }
+        struct Repository: Decodable { let issues: Issues }
+        struct Payload: Decodable { let repository: Repository }
+        let data: Payload
+    }
+
     static let changedIssuesQuery = """
     query($owner: String!, $name: String!, $since: DateTime!, $after: String) {
       repository(owner: $owner, name: $name) {

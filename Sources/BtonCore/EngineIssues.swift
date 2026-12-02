@@ -46,9 +46,11 @@ extension Engine {
         if let full = fullIssueReads[slug], full.complete, pages <= full.pages,
            started.timeIntervalSince(full.at) < Self.fullIssueReadEvery,
            let from = issueDeltaFrom[slug], let cached = openIssues[slug],
-           let changed = try? await github.changedIssues(repo: repo, since: from.addingTimeInterval(-Self.issueDeltaOverlap)) {
+           let changed = try? await github.changedIssues(repo: repo, since: from.addingTimeInterval(-Self.issueDeltaOverlap)),
+           let stillOpen = try? await github.openIssueNumbers(repo: repo) {
             let replaced = Set(changed.open.map(\.number)).union(changed.closed)
-            issues = (changed.open + cached.filter { !replaced.contains($0.number) })
+            // A cached issue no longer open left without a CLOSED row (deleted, transferred): it goes too.
+            issues = (changed.open + cached.filter { !replaced.contains($0.number) && stillOpen.contains($0.number) })
                 .sorted { ($0.updatedAt ?? $0.createdAt) > ($1.updatedAt ?? $1.createdAt) }
             return await settleIssueRead(repo, issues: issues, revision: revision, started: started, pages: pages, more: false)
         }
@@ -95,6 +97,7 @@ extension Engine {
         var reads = wholeReads[slug] ?? [:]
         issues = issues.map { WholeRead.carried(reads, into: $0) }
         // A failed read keeps the page's copy: the card stays rather than vanishing on a hiccup.
+        let rereadsStarted = Date.now
         for held in IssueIntake.heldByEvents(issues, jobs: jobs.all()) where !WholeRead.holds(reads, for: held) {
             let read: OpenIssue?
             do { read = try await github.openIssue(repo: repo, number: held.number) } catch { continue }
@@ -102,6 +105,7 @@ extension Engine {
             // Closed since the page was read: gone from the list like any closed issue.
             if let read { issues[index] = read; reads[held.number] = WholeRead(of: read) ?? reads[held.number] } else { issues.remove(at: index) }
         }
+        timing.add("\(repo.split(separator: "/").last ?? "") issue rereads", Date.now.timeIntervalSince(rereadsStarted))
         // A read started later (a Load more during a sync, or the reverse) owns the list now.
         guard issueRevisions[slug] == revision else { return false }
         openIssues[slug] = issues
