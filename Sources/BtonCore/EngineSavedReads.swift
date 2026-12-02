@@ -23,6 +23,9 @@ struct SavedReads: Codable {
     }
 
     var version = Self.version
+    /// The slug as the config spelled it: a file saved under another spelling is not read, since
+    /// the lists match repos by exact spelling and its issues would not show.
+    var slug = ""
     var issues: [OpenIssue]?
     var wholeReads: [Int: Engine.WholeRead]?
     var fullIssueRead: IssueRead?
@@ -44,9 +47,11 @@ extension Engine {
         savedReadsLoaded = true
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        for slug in slugs.map({ $0.lowercased() }) {
+        for configured in slugs {
+            let slug = configured.lowercased()
             guard let data = try? Data(contentsOf: SavedReads.url(slug: slug, home: home)),
-                  let saved = try? decoder.decode(SavedReads.self, from: data), saved.version == SavedReads.version else { continue }
+                  let saved = try? decoder.decode(SavedReads.self, from: data), saved.version == SavedReads.version,
+                  saved.slug == configured else { continue }
             if let issues = saved.issues { openIssues[slug] = issues }
             if let reads = saved.wholeReads { wholeReads[slug] = reads }
             if let read = saved.fullIssueRead { fullIssueReads[slug] = (read.at, read.complete, read.pages) }
@@ -64,9 +69,10 @@ extension Engine {
 
     /// After a repo's reads: what they know now, written whole and atomically. A write that fails
     /// costs only the next launch's full read.
-    func saveReads(slug: String) {
-        let slug = slug.lowercased()
+    func saveReads(slug configured: String) {
+        let slug = configured.lowercased()
         var saved = SavedReads()
+        saved.slug = configured
         saved.issues = openIssues[slug]
         saved.wholeReads = wholeReads[slug]
         saved.fullIssueRead = fullIssueReads[slug].map { .init(at: $0.at, complete: $0.complete, pages: $0.pages) }

@@ -6,6 +6,8 @@ extension Engine {
     struct RepoOutcome: Sendable {
         let repo: WatchedRepo
         var status: FlowStatus?
+        /// Kept when a later read fails, as the loop that read one repo at a time kept it.
+        var viewer: String?
         var read: RepoRead?
         var flakes: [Flake] = []
         var features: FeatureReport?
@@ -41,6 +43,7 @@ extension Engine {
             // Taken before the read: a check read is never dated later than it was made.
             let checksAsOf = Date.now
             let read = try await github.openPullRequests(repo: repo.slug, clone: repo.clone)
+            outcome.viewer = read.viewer
             let pullRequests = read.pullRequests.map { FlowEngine.judged($0, flow: status.flow) }
             let merged = try await github.mergedPullRequests(repo: repo.slug)
             noteWaits(pullRequests)

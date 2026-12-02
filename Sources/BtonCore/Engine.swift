@@ -336,13 +336,13 @@ public actor Engine {
             for outcome in await readRepos(config.repos) {
                 let repo = outcome.repo
                 if let status = outcome.status { snapshot.flows[repo.slug] = status }
+                if let viewer = outcome.viewer { snapshot.me = viewer }
                 guard let read = outcome.read else {
                     failures.append(outcome.failure ?? "\(repo.slug): not read")
                     unread.insert(repo.slug.lowercased())
                     continue
                 }
                 // A repo's lists land together or not at all: a half-read repo counts as unread.
-                snapshot.me = read.viewer
                 snapshot.openPullRequests += read.pullRequests
                 snapshot.merged += read.merged
                 snapshot.defaultBranches[repo.slug] = read.defaultBranch
