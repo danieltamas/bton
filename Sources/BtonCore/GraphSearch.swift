@@ -97,7 +97,9 @@ public enum GraphSearch {
     public static func rankedFiles(in answer: String) -> [String] {
         var files: [String] = []
         for line in answer.split(separator: "\n") {
-            guard let match = line.firstMatch(of: /^(?:### |  )(\S+?):\d+/) else { continue }
+            // `path:line[-line]` then two spaces or the end; a path may hold spaces, never a tab
+            // (a code line is `  <number>\t<code>`), so code in a slice is not taken for a path.
+            guard let match = line.firstMatch(of: /^(?:### |  )(\S[^\t]*?):\d+(?:-\d+)?(?:  |$)/) else { continue }
             let path = String(match.1)
             if !files.contains(path) { files.append(path) }
         }

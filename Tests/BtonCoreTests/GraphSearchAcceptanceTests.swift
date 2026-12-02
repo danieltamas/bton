@@ -163,12 +163,14 @@ struct GraphSearchAcceptanceTests {
               used by: src/b.ts, src/c.ts
               past work: #12
                 22\timport x from './x';
+              1234\tconst port = host:8080
             ### src/b.ts:1-3
+            ### docs/my file.ts:4-9  spaced()
             More:
               src/c.ts:9  helper()
               src/a.ts:40  other()
             """
-        #expect(GraphSearch.rankedFiles(in: answer) == ["src/a.ts", "src/b.ts", "src/c.ts"])
+        #expect(GraphSearch.rankedFiles(in: answer) == ["src/a.ts", "src/b.ts", "docs/my file.ts", "src/c.ts"])
     }
 
     @Test func aNewIssueQuestionCarriesTheRequestedConversation() async throws {

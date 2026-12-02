@@ -376,17 +376,21 @@ def overlay(db, root, commit):
         if size > OVERLAY_FILE_BYTES or total + size > OVERLAY_TOTAL_BYTES:
             kept.add(path)
             continue
+        try:
+            with open(full, encoding="utf-8", errors="replace") as f:
+                text = f.read(OVERLAY_FILE_BYTES)
+        except OSError:
+            kept.add(path)  # unreadable or gone since the listing: its indexed rows stand
+            continue
         total += size
         db.execute("INSERT INTO fresh.replaced VALUES (?)", (path,))
-        with open(full, encoding="utf-8", errors="replace") as f:
-            text = f.read()
         pathw = " ".join(words(path))
         for line, symbol, chunk in overlay_chunks(text):
             db.execute("INSERT INTO fresh.overlay VALUES (?,?,?,?,?,?,?)",
                        (path, line, symbol, pathw, " ".join(words(symbol)), comment_words(chunk), " ".join(words(chunk))))
     note = f"; {len(changed) - len(kept)} files changed here read fresh"
     if kept:
-        note += f", {len(kept)} too large or not regular searched as indexed"
+        note += f", {len(kept)} too large, unreadable or not regular searched as indexed"
     return changed - kept, gone, note
 
 def fts_query(terms):
@@ -549,11 +553,14 @@ def answer(a, root, graph):
     budget, used = a.budget * 4, 0
     for p in ranked[: a.top]:
         line, symbol = best_chunk.get(p, (1, os.path.basename(p)))
+        full = os.path.join(base, p)
         try:
-            with open(os.path.join(base, p), encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
+            if os.path.islink(full) or not os.path.isfile(full) or os.path.getsize(full) > OVERLAY_FILE_BYTES:
+                raise OSError("not a regular file of a readable size")
+            with open(full, encoding="utf-8", errors="replace") as f:
+                lines = f.read(OVERLAY_FILE_BYTES).splitlines(keepends=True)
         except OSError:
-            print(f"### {p}:{line}  {symbol}  (not readable)\n")
+            print(f"### {p}:{line}  {symbol}  (not shown: not a regular file of a readable size)\n")
             continue
         lo, hi = max(1, line - 2), min(len(lines), line + a.lines)
         chunk = "".join(f"{i:6d}\t{lines[i - 1]}" for i in range(lo, hi + 1))
@@ -598,6 +605,10 @@ def main():
     graph = os.path.abspath(a.graph or os.path.join(root, "graphify-out", "graph.json"))
     tree = root or os.path.dirname(os.path.dirname(graph))
     if a.index:
+        # A linked graphify-out is a store Bton keeps and publishes; only Bton updates it (with
+        # --graph, in the same task that publishes), never an agent in a job's worktree.
+        if a.graph is None and os.path.islink(os.path.join(tree, "graphify-out")):
+            sys.exit("graphify-src: this graph is kept by Bton and its index is current; ask your question instead")
         build_index(tree, graph, a.full)
     elif a.question:
         answer(a, tree, graph)
