@@ -1,0 +1,57 @@
+import Foundation
+
+/// The graph-first gate: a Claude Code PreToolUse hook (`bton graph-first`) in every agent's
+/// settings. In a worktree with a code graph, the agent's first search of the tree (Grep, Glob,
+/// or grep/rg/find/fd/ag/git grep in Bash) is refused until it has asked the graph. The graph
+/// line in the prompt alone was not enough: from 2026-11-25 to 12-02 only decide jobs asked it
+/// (78 of 100); review 16 of 54, stage 10 of 64, implement 1 of 12, draft, compose and fix none.
+/// Anything the gate cannot read lets the call through: the graph is a help, never what fails a job.
+public enum GraphFirst {
+    public struct Verdict: Equatable, Sendable {
+        public let allowed: Bool
+        public let message: String?
+        static let allow = Verdict(allowed: true, message: nil)
+    }
+
+    static let refusal = """
+        Ask the code graph first: run graphify-src "<what you look for, in plain words or code names>" \
+        (no shell: the mcp__bton__graph tool). It ranks this repo's source files for the question \
+        and shows each at its best symbol. Then search only for what it did not answer.
+        """
+
+    /// The hook's stdin (Claude Code's PreToolUse JSON) to a verdict.
+    public static func verdict(hookInput: Data) -> Verdict {
+        guard let input = (try? JSONSerialization.jsonObject(with: hookInput)) as? [String: Any],
+              let tool = input["tool_name"] as? String, let cwd = input["cwd"] as? String,
+              let transcript = input["transcript_path"] as? String else { return .allow }
+        guard searchesTree(tool: tool, input: input["tool_input"] as? [String: Any] ?? [:]),
+              hasGraph(above: cwd) else { return .allow }
+        // A transcript that cannot be read lets the search through.
+        guard let asked = GraphUse.queries(inClaudeSessionFile: URL(fileURLWithPath: transcript)), asked == 0 else { return .allow }
+        return Verdict(allowed: false, message: refusal)
+    }
+
+    /// Grep and Glob, and a Bash command that starts with a tree search.
+    static func searchesTree(tool: String, input: [String: Any]) -> Bool {
+        switch tool {
+        case "Grep", "Glob": return true
+        case "Bash":
+            guard let command = input["command"] as? String else { return false }
+            return command.range(of: #"^\s*(cd\s+\S+\s*(&&|;)\s*)?(grep|egrep|rg|find|fd|ag|git\s+grep)\b"#,
+                                 options: .regularExpression) != nil
+        default: return false
+        }
+    }
+
+    /// The worktree (or a folder above the cwd) holds the graph Bton linked in.
+    static func hasGraph(above cwd: String) -> Bool {
+        var url = URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
+        while url.path != "/" {
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent(CodeGraph.linkName).appendingPathComponent("graph.json").path) {
+                return true
+            }
+            url.deleteLastPathComponent()
+        }
+        return false
+    }
+}

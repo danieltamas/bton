@@ -30,6 +30,7 @@ struct CodeGraphsSettings: View {
                 GraphifyPythonField()
                 GraphInstructionField()
                 StoredGraphsList()
+                GraphUseList()
             }
             .opacity(store.codeGraphs ? 1 : 0.55)
             if let problem { ProblemText(text: problem) }
@@ -176,6 +177,37 @@ private struct GraphInstructionField: View {
 }
 
 /// The graphs under ~/.bton/graphs, their size and what they were built from; a trash removes one.
+/// Whether the agents ask the graph, per move, over the last two weeks: the prompt line and the
+/// graph-first gate are what should make them; this is where it shows if they do not.
+private struct GraphUseList: View {
+    @Environment(AppStore.self) private var store
+    @State private var shares: [GraphUse.Share]?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingsLabel("Asked by agents", help: "Agent jobs of the last 14 days whose checkout had a graph, per move: how many ran graphify-src or the graph tool at least once.")
+            if let shares {
+                if shares.isEmpty {
+                    Text("No agent job with a graph yet").font(.meta).foregroundStyle(Theme.textTertiary)
+                } else {
+                    Text(shares.map { "\($0.move) \($0.asked)/\($0.jobs)" }.joined(separator: " · "))
+                        .font(.meta).foregroundStyle(Theme.textTertiary).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("Counting...").font(.meta).foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .task {
+            let home = store.home
+            shares = await Task.detached { () -> [GraphUse.Share] in
+                guard let jobs = try? JobStore(home: home) else { return [] }
+                return GraphUse.shares(in: jobs, since: .now.addingTimeInterval(-14 * 86_400))
+            }.value
+        }
+    }
+}
+
 private struct StoredGraphsList: View {
     @Environment(AppStore.self) private var store
     @State private var graphs: [CodeGraph.StoredGraph]?

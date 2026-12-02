@@ -203,6 +203,15 @@ public enum AgentHardening {
             permissions["allow"] = adding(tools, to: permissions["allow"] as? [String] ?? [])
         }
         object["permissions"] = permissions
+        // Graph-first (`GraphFirst`): the first tree search waits until the agent asked the graph.
+        if let cli = Helpers.serverPath {
+            var hooks = object["hooks"] as? [String: Any] ?? [:]
+            let gate: [String: Any] = ["matcher": "Grep|Glob|Bash",
+                                       "hooks": [["type": "command", "command": "'\(cli)' graph-first", "timeout": 10]]]
+            let existing = hooks["PreToolUse"] as? [[String: Any]] ?? []
+            if !existing.contains(where: { NSDictionary(dictionary: $0).isEqual(to: gate) }) { hooks["PreToolUse"] = existing + [gate] }
+            object["hooks"] = hooks
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else {
             return #"{"sandbox":{"allowUnsandboxedCommands":false,"enabled":true,"failIfUnavailable":true}}"#
         }

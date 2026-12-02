@@ -267,7 +267,7 @@ struct GraphToolAcceptanceTests {
     @Test func instructionLinePreservesDefaultAndCustomTemplatesWithOptionalTool() {
         let marker = CodeGraph.Marker(commit: "0123456789ab", at: .now)
         let suffix = " Ask it with the mcp__bton__graph tool (question: what you look for); this session has no shell."
-        let defaultLine = "Code graph: graphify-out/ in this checkout is graphify's graph of develop at 01234567; this branch's own changes may not be in it. Run graphify-src \"<question>\" before searching the tree."
+        let defaultLine = "Code graph: graphify-out/ in this checkout is graphify's graph of develop at 01234567; this branch's own changes may not be in it. Run graphify-src \"<what you look for, in plain words or code names>\" before searching the tree: it ranks the source files and shows each at its best symbol, and the first search waits until you have."
         for (template, expected): (String?, String) in [
             (nil, defaultLine), ("Inspect {graph} on {base} at {commit}.", "Inspect graphify-out on develop at 01234567.")
         ] {

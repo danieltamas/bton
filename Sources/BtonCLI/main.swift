@@ -19,6 +19,7 @@ usage: bton moves <owner/name> [--flow <file>]              each open PR's move 
        bton docs-review <number> <head> <base> <tier>   the docs tier's policy review, written to $BTON_OUT
                                       (a flow's dispatch.review.command; exit 2 = head not fetchable here)
        bton ask-server --job <uuid> --cwd <dir> [--helper <agent>...] [--graph]   a job's MCP tools (Bton starts it)
+       bton graph-first               an agent's PreToolUse hook: its first tree search waits for a graph query
        bton --version                 this tool's version and the build it came from
 exit: 0 done, 1 held by someone else or lost, 2 usage, 3 error (not held)
 """
@@ -47,6 +48,14 @@ do {
         let version = info?["CFBundleShortVersionString"] as? String
         let source = info?["BtonSource"] as? String
         print("bton \(version ?? "unbundled build")" + (source.map { " (\($0))" } ?? ""))
+        exit(0)
+    case "graph-first":
+        // Claude Code's PreToolUse hook: exit 2 refuses the call and shows the reason to the agent.
+        let verdict = GraphFirst.verdict(hookInput: FileHandle.standardInput.readDataToEndOfFile())
+        if let message = verdict.message, !verdict.allowed {
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            exit(2)
+        }
         exit(0)
     case "ask-server":
         func values(_ flag: String) -> [String] {

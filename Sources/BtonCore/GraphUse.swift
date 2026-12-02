@@ -3,6 +3,30 @@ import Foundation
 /// Whether an agent asked the code graph, read from its own record of commands after the job:
 /// the graph line only tells the agent to; the count in the job log shows whether it did.
 public enum GraphUse {
+    /// One move's agent jobs since a date that had a graph: how many asked it at least once.
+    public struct Share: Equatable, Sendable {
+        public let move: String
+        public let asked: Int
+        public let jobs: Int
+    }
+
+    /// Per move, from each job's `graph queries: N` log line (written when it ends; a job with no
+    /// graph in its worktree has none and is not counted). Most jobs first.
+    public static func shares(in store: JobStore, since: Date) -> [Share] {
+        var counts: [String: (asked: Int, jobs: Int)] = [:]
+        for job in store.all() where job.agent != nil && job.startedAt >= since {
+            guard let log = try? String(contentsOf: store.logURL(job.id), encoding: .utf8),
+                  let line = log.split(separator: "\n").last(where: { $0.contains("graph queries: ") }),
+                  let count = Int(line.split(separator: " ").last ?? "") else { continue }
+            var entry = counts[job.key.move] ?? (0, 0)
+            entry.jobs += 1
+            if count > 0 { entry.asked += 1 }
+            counts[job.key.move] = entry
+        }
+        return counts.map { Share(move: $0.key, asked: $0.value.asked, jobs: $0.value.jobs) }
+            .sorted { ($0.jobs, $1.move) > ($1.jobs, $0.move) }
+    }
+
     /// The commands that query the graph: `graphify-src` (also by path) and graphify's own
     /// readers. `graphify` alone is the builder, and reading `graphify-out/` by hand is not a query.
     public static func isQuery(_ command: String) -> Bool {

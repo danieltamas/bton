@@ -37,8 +37,8 @@ struct CodeGraphSettingsAcceptanceTests {
         #expect(CodeGraph.instructionLine(base: "main", marker: marker,
                                          template: "X {graph} {base} {commit}")
                 == "X graphify-out main abcdef12")
-        let expected = "Code graph: graphify-out/ in this checkout is graphify's graph of main at abcdef12; this branch's own changes may not be in it. Run graphify-src \"<question>\" before searching the tree."
-        #expect(CodeGraph.defaultInstruction == "Code graph: {graph}/ in this checkout is graphify's graph of {base} at {commit}; this branch's own changes may not be in it. Run graphify-src \"<question>\" before searching the tree.")
+        let expected = "Code graph: graphify-out/ in this checkout is graphify's graph of main at abcdef12; this branch's own changes may not be in it. Run graphify-src \"<what you look for, in plain words or code names>\" before searching the tree: it ranks the source files and shows each at its best symbol, and the first search waits until you have."
+        #expect(CodeGraph.defaultInstruction == "Code graph: {graph}/ in this checkout is graphify's graph of {base} at {commit}; this branch's own changes may not be in it. Run graphify-src \"<what you look for, in plain words or code names>\" before searching the tree: it ranks the source files and shows each at its best symbol, and the first search waits until you have.")
         #expect(CodeGraph.instructionLine(base: "main", marker: marker) == expected)
         #expect(CodeGraph.instructionLine(base: "main", marker: marker, template: "") == expected)
         #expect(CodeGraph.instructionLine(base: "main", marker: marker, template: " \n\t ") == expected)
