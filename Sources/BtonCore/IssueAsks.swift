@@ -356,6 +356,51 @@ extension GitHubClient {
                           untriagedNext: search.pageInfo?.next)
     }
 
+    /// The repo's issues GitHub changed since `since`, open and closed, every page: a sync whose
+    /// last read had every open issue takes only these (1 s on kazu, against 25-60 s for all 171
+    /// with their comments and events). A comment, a label or an assignee moves `updatedAt`.
+    public func changedIssues(repo: String, since: Date) async throws -> (open: [OpenIssue], closed: Set<Int>) {
+        let parts = repo.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return ([], []) }
+        var open: [OpenIssue] = [], closed: Set<Int> = [], after: String?
+        repeat {
+            var arguments = ["api", "graphql", "-f", "owner=\(parts[0])", "-f", "name=\(parts[1])",
+                             "-f", "since=\(ISO8601DateFormatter().string(from: since))", "-f", "query=\(Self.changedIssuesQuery)"]
+            if let after { arguments += ["-f", "after=\(after)"] }
+            let page = try Self.issueDecoder.decode(ChangedResponse.self, from: try await gh(arguments)).data.repository.issues
+            for row in page.nodes {
+                // A row without its state is not this query's answer: the caller reads everything instead.
+                switch row.state {
+                case "OPEN": open.append(Self.issue(from: row, repo: repo))
+                case "CLOSED": closed.insert(row.number)
+                default: throw Failure.ghFailed(status: 0, stderr: "issue #\(row.number) came back without its state")
+                }
+            }
+            after = page.pageInfo?.next
+        } while after != nil
+        return (open, closed)
+    }
+
+    static let changedIssuesQuery = """
+    query($owner: String!, $name: String!, $since: DateTime!, $after: String) {
+      repository(owner: $owner, name: $name) {
+        issues(states: [OPEN, CLOSED], first: 50, after: $after, filterBy: {since: $since}, orderBy: {field: UPDATED_AT, direction: DESC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            state
+    \(issueFields)
+          }
+        }
+      }
+    }
+    """
+
+    private struct ChangedResponse: Decodable {
+        struct Payload: Decodable { let repository: Repository }
+        struct Repository: Decodable { let issues: IssuesResponse.Page }
+        let data: Payload
+    }
+
     private struct UntriagedResponse: Decodable {
         struct Payload: Decodable { let untriaged: SearchResponse.Nodes }
         let data: Payload

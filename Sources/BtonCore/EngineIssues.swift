@@ -41,6 +41,17 @@ extension Engine {
         issueRevisions[slug] = revision
         let started = Date.now
         var issues: [OpenIssue] = [], after: String?, untriaged: String?
+        // The last full read had every open issue and is recent: only what changed since it is read.
+        // A delta that fails, or none due, reads everything as before, in this same sync.
+        if let full = fullIssueReads[slug], full.complete, pages <= full.pages,
+           started.timeIntervalSince(full.at) < Self.fullIssueReadEvery,
+           let from = issueDeltaFrom[slug], let cached = openIssues[slug],
+           let changed = try? await github.changedIssues(repo: repo, since: from.addingTimeInterval(-Self.issueDeltaOverlap)) {
+            let replaced = Set(changed.open.map(\.number)).union(changed.closed)
+            issues = (changed.open + cached.filter { !replaced.contains($0.number) })
+                .sorted { ($0.updatedAt ?? $0.createdAt) > ($1.updatedAt ?? $1.createdAt) }
+            return await settleIssueRead(repo, issues: issues, revision: revision, started: started, pages: pages, more: false)
+        }
         for page in 1...pages {
             do {
                 let read = try await github.openIssues(repo: repo, after: after)
@@ -66,6 +77,17 @@ extension Engine {
                 return false
             }
         }
+        guard await settleIssueRead(repo, issues: issues, revision: revision, started: started, pages: pages, more: after != nil) else { return false }
+        // Every open issue was read (no page left): the next syncs read only what changed (`changedIssues`).
+        fullIssueReads[slug] = (started, after == nil, pages)
+        return true
+    }
+
+    /// A read's issues made the list: one copy each, whole rereads of what a job waits on, the
+    /// label edits made here since, and the read's marks.
+    private func settleIssueRead(_ repo: String, issues: [OpenIssue], revision: Int, started: Date, pages: Int, more: Bool) async -> Bool {
+        let slug = repo.lowercased()
+        var issues = issues
         // One copy per issue, the first, before the rereads: a second copy would outlive a reread that found it closed.
         var seen = Set<Int>()
         issues = issues.filter { seen.insert($0.number).inserted }
@@ -91,7 +113,8 @@ extension Engine {
         for edit in kept { applyLabelEdit(edit, in: slug) }
         issuesReadThisTick.insert(slug)
         lastIssueReads[slug] = (.now, pages)
-        if after == nil { issuesMore.remove(slug) } else { issuesMore.insert(slug) }
+        issueDeltaFrom[slug] = started
+        if more { issuesMore.insert(slug) } else { issuesMore.remove(slug) }
         return true
     }
 

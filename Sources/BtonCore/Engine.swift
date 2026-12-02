@@ -159,6 +159,14 @@ public actor Engine {
     var checkStates: [String: [String: Set<String>]] = [:]
     /// When each repo's open issues were last read in full, and how many pages, by lowercased slug.
     var lastIssueReads: [String: (at: Date, pages: Int)] = [:]
+    /// Each repo's last read of every page: when it began, whether it reached the last open
+    /// issue, and to how many pages. Under `fullIssueReadEvery` old and complete, a sync reads
+    /// only the issues changed since the last good read began (`issueDeltaFrom`).
+    var fullIssueReads: [String: (at: Date, complete: Bool, pages: Int)] = [:]
+    var issueDeltaFrom: [String: Date] = [:]
+    static let fullIssueReadEvery: TimeInterval = 1_800
+    /// Read back this far before the last read began: GitHub's `since` and the clocks may disagree a little.
+    static let issueDeltaOverlap: TimeInterval = 120
     /// The environment holds the last sync found, by lowercased slug: a quick tick shows them
     /// again, since it probes only the repos it starts a turn in.
     var outages: [String: String] = [:]
