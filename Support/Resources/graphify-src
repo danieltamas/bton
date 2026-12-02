@@ -19,7 +19,7 @@ Stdlib only: the reader starts in about 50 ms; numpy alone would cost 280.
 import argparse, hashlib, json, math, os, re, sqlite3, subprocess, sys, time
 from collections import defaultdict
 
-SHAPE = "3"
+SHAPE = "4"  # 4: symbols only from a graph of the same commit (2026-12-02)
 STOP = set("""a an the and or but if then else of to in on at by for with from into onto about as is are was
 were be been being do does did done can could should would will shall may might must not no nor so than
 that this these those it its we you he she they them our your their there here what which who whom

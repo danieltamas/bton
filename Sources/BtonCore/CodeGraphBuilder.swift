@@ -159,7 +159,7 @@ public actor CodeGraphBuilder {
         if let problem = GraphSearch.installLauncher(python: python) { log("graph \(slug): \(GraphSearch.program) not installed: \(problem)") }
         guard let reason = GraphMemory.rebuildReason(marker: CodeGraph.marker(in: store), built: CodeGraph.isBuilt(store),
                                                      tip: tip, memory: memory, now: .now) else {
-            await refreshIndex(slug: slug, worktree: worktree, store: store, python: python, runner: runner, log: log)
+            await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
             return
         }
         switch try CodeGraph.link(into: clone, store: store) {
@@ -212,13 +212,16 @@ public actor CodeGraphBuilder {
         try? FileManager.default.removeItem(at: staging)
         // Whatever happened, the tree reads the published graph, like every other checkout.
         if CodeGraph.isBuilt(store) { _ = try point(worktree, at: store) }
-        await refreshIndex(slug: slug, worktree: worktree, store: store, python: python, runner: runner, log: log)
+        await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
     }
 
     /// The search index follows the published graph: the files whose git blob changed since its
-    /// last update are re-read, with the graph's own symbols for them (no second parse).
-    private static func refreshIndex(slug: String, worktree: URL, store: URL, python: String, runner: ProcessRunner,
-                                     log: @Sendable (String) -> Void) async {
+    /// last update are re-read, with the graph's own symbols for them (no second parse). Only when
+    /// that graph is of the checkout's commit: after a failed build the index keeps its last state
+    /// rather than record new files with an older graph's symbols as current.
+    private static func refreshIndex(slug: String, worktree: URL, tip: String, store: URL, python: String,
+                                     runner: ProcessRunner, log: @Sendable (String) -> Void) async {
+        guard CodeGraph.marker(in: store)?.commit == tip else { return }
         let indexed = await GraphSearch.refreshIndex(tree: worktree, store: store, python: python, runner: runner)
         if !indexed.contains(": 0 read, 0 gone") { log("graph \(slug): \(indexed)") }
     }
