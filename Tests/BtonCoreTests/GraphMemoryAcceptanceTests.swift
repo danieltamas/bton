@@ -101,26 +101,23 @@ struct GraphMemoryAcceptanceTests {
 
     @Test func rebuildReasonOrder() {
         let now = Self.now
-        let memory = GraphMemory.State(updatedAt: now, issues: 1, pullRequests: 0)
         let old = now.addingTimeInterval(-3600)
         func marker(_ commit: String = "tip", shape: Int? = CodeGraph.shape,
                     age: TimeInterval = 31 * 60, memoryAt: Date? = old) -> CodeGraph.Marker {
             .init(commit: commit, at: now.addingTimeInterval(-age), shape: shape, memoryAt: memoryAt,
                   fullAt: now.addingTimeInterval(-60))
         }
-        let cases: [(CodeGraph.Marker?, Bool, GraphMemory.State?, String?)] = [
-            (nil, true, memory, "no graph"),
-            (marker("other", shape: nil), false, memory, "no graph"),
-            (marker("other", shape: nil), true, memory, "base moved to tip"),
-            (marker(shape: nil), true, memory, "graph shape"),
-            (marker(), true, memory, "memory newer than the graph"),
-            (marker(memoryAt: nil), true, memory, "memory newer than the graph"),
-            (marker(age: 5 * 60), true, memory, "memory newer than the graph"),
-            (marker(memoryAt: now), true, memory, nil),
-            (marker(), true, nil, nil)
+        let cases: [(CodeGraph.Marker?, Bool, String?)] = [
+            (nil, true, "no graph"),
+            (marker("other", shape: nil), false, "no graph"),
+            (marker("other", shape: nil), true, "base moved to tip"),
+            (marker(shape: nil), true, "graph shape"),
+            (marker(), true, nil),
+            (marker(memoryAt: nil), true, nil),
+            (marker(memoryAt: now), true, nil)
         ]
-        for (marker, built, memory, expected) in cases {
-            let reason = GraphMemory.rebuildReason(marker: marker, built: built, tip: "tip", memory: memory, now: now)
+        for (marker, built, expected) in cases {
+            let reason = GraphMemory.rebuildReason(marker: marker, built: built, tip: "tip", now: now)
             if let expected { #expect(reason?.hasPrefix(expected) == true) }
             else { #expect(reason == nil) }
         }
@@ -212,7 +209,7 @@ struct GraphMemoryAcceptanceTests {
         #expect(CodeGraph.marker(in: f.store)?.commit == marker.commit)
     }
 
-    @Test func memoryNewerUpdatesAtOnceThenTheGraphIsCurrent() async throws {
+    @Test func newerMemoryAloneDoesNotRunGraphify() async throws {
         let f = try await GraphFixture.make(python: .succeeds)
         defer { f.remove() }
         await f.refresh()
@@ -220,16 +217,13 @@ struct GraphMemoryAcceptanceTests {
         let now = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970))
         let runs = try f.pythonRuns()
         let built = try #require(CodeGraph.marker(in: f.store))
-        // Behavior change: no cooldown; a graph built a minute ago updates for newer memory.
+        // Behavior change: newer memory reaches agents through the search index, not a graph pass.
         try Self.state(now, into: f.store)
-        try Self.save(.init(commit: f.tip, at: now.addingTimeInterval(-60), shape: CodeGraph.shape,
+        try Self.save(.init(commit: f.tip, at: now.addingTimeInterval(-3600), shape: CodeGraph.shape,
                             memoryAt: now.addingTimeInterval(-3600), fullAt: built.fullAt), into: f.store)
         await f.refresh()
         await f.builder.waitForBuilds()
-        #expect(try f.pythonRuns() == runs + 1)
-        await f.refresh()
-        await f.builder.waitForBuilds()
-        #expect(try f.pythonRuns() == runs + 1)
+        #expect(try f.pythonRuns() == runs)
     }
 
     private static func issue(body: String = "B") -> GraphMemory.Issue {

@@ -15,27 +15,26 @@ struct GraphRebuildIntervalAcceptanceTests {
     @Test func movedBaseUpdatesAtOnce() {
         for age: TimeInterval in [0, 60, 5 * 60, 60 * 60] {
             let reason = GraphMemory.rebuildReason(marker: Self.marker(age: age), built: true,
-                                                  tip: Self.tip, memory: nil, now: Self.now)
+                                                  tip: Self.tip, now: Self.now)
             #expect(reason == "base moved to \(Self.tip.prefix(8))")
         }
     }
 
     @Test func rebuildCauseOrder() {
         let old = Self.now.addingTimeInterval(-3600)
-        let memory = GraphMemory.State(updatedAt: Self.now, issues: 1, pullRequests: 0)
-        let cases: [(CodeGraph.Marker?, Bool, GraphMemory.State?, String?)] = [
-            (nil, false, nil, "no graph"),
-            (Self.marker(shape: nil, age: 60), false, memory, "no graph"),
-            (Self.marker(Self.tip, shape: nil, age: 60), true, nil, "graph shape"),
-            (Self.marker(Self.tip, shape: CodeGraph.shape + 1, age: 60), true, nil, "graph shape"),
-            (Self.marker(Self.tip, age: 60, memoryAt: old), true, memory, "memory newer than the graph"),
-            (Self.marker(Self.tip, age: 60, memoryAt: Self.now), true, memory, nil),
-            (Self.marker(Self.tip, age: 60, fullAge: nil), true, nil, "a full build is due"),
-            (Self.marker(Self.tip, age: 60, fullAge: CodeGraphBuilder.fullRebuildInterval), true, nil, "a full build is due"),
-            (Self.marker(Self.tip, age: 60, fullAge: CodeGraphBuilder.fullRebuildInterval - 60), true, nil, nil)
+        // Behavior change: memory newer than the graph is no cause; the index reads it each sync.
+        let cases: [(CodeGraph.Marker?, Bool, String?)] = [
+            (nil, false, "no graph"),
+            (Self.marker(shape: nil, age: 60), false, "no graph"),
+            (Self.marker(Self.tip, shape: nil, age: 60), true, "graph shape"),
+            (Self.marker(Self.tip, shape: CodeGraph.shape + 1, age: 60), true, "graph shape"),
+            (Self.marker(Self.tip, age: 60, memoryAt: old), true, nil),
+            (Self.marker(Self.tip, age: 60, fullAge: nil), true, "a full build is due"),
+            (Self.marker(Self.tip, age: 60, fullAge: CodeGraphBuilder.fullRebuildInterval), true, "a full build is due"),
+            (Self.marker(Self.tip, age: 60, fullAge: CodeGraphBuilder.fullRebuildInterval - 60), true, nil)
         ]
-        for (marker, built, memory, expected) in cases {
-            let reason = GraphMemory.rebuildReason(marker: marker, built: built, tip: Self.tip, memory: memory, now: Self.now)
+        for (marker, built, expected) in cases {
+            let reason = GraphMemory.rebuildReason(marker: marker, built: built, tip: Self.tip, now: Self.now)
             if expected == "graph shape" { #expect(reason?.hasPrefix("graph shape") == true) }
             else { #expect(reason == expected) }
         }

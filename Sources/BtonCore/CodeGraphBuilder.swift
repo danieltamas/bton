@@ -158,7 +158,7 @@ public actor CodeGraphBuilder {
         // (a missing or outdated index rebuilds itself).
         if let problem = GraphSearch.installLauncher(python: python) { log("graph \(slug): \(GraphSearch.program) not installed: \(problem)") }
         guard let reason = GraphMemory.rebuildReason(marker: CodeGraph.marker(in: store), built: CodeGraph.isBuilt(store),
-                                                     tip: tip, memory: memory, now: .now) else {
+                                                     tip: tip, now: .now) else {
             await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
             return
         }
