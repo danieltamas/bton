@@ -386,21 +386,17 @@ public enum GraphMemory {
 
     // MARK: when to rebuild
 
-    /// Why the graph is rebuilt now, nil when the one in the store still serves: no graph, the base
-    /// moved once the last build is `baseRebuildInterval` old (lexito's base moves two to five
-    /// times an hour and a rebuild reads the whole tree for two minutes: one per merge was three
-    /// hours of CPU a day for a graph the marker dates anyway), a Bton with a new shape of graph
-    /// (an upgrade rebuilds on its own, no press), or memory newer than the graph once the last
-    /// build is old enough that rebuilding is not a build per comment. In that order, so the
+    /// Why the graph is updated now, nil when the one in the store is current: no graph, the base
+    /// moved, a Bton with a new shape of graph (an upgrade rebuilds on its own, no press), memory
+    /// newer than the graph, or a full build due (`CodeGraph.needsFullBuild`). Every one at once:
+    /// an update is incremental (about 20 s on kazu), not the whole tree. In that order, so the
     /// message names the first cause.
     public static func rebuildReason(marker: CodeGraph.Marker?, built: Bool, tip: String, memory: State?, now: Date) -> String? {
         guard built, let marker else { return "no graph" }
-        let age = now.timeIntervalSince(marker.at)
-        if marker.commit != tip, age >= CodeGraphBuilder.baseRebuildInterval { return "base moved to \(tip.prefix(8))" }
+        if marker.commit != tip { return "base moved to \(tip.prefix(8))" }
         if marker.shape != CodeGraph.shape { return "graph shape \(marker.shape.map(String.init) ?? "none") is not \(CodeGraph.shape)" }
-        if let updated = memory?.updatedAt, updated > (marker.memoryAt ?? .distantPast), age >= CodeGraphBuilder.memoryRebuildInterval {
-            return "memory newer than the graph"
-        }
+        if let updated = memory?.updatedAt, updated > (marker.memoryAt ?? .distantPast) { return "memory newer than the graph" }
+        if CodeGraph.needsFullBuild(marker, now: now) { return "a full build is due" }
         return nil
     }
 }

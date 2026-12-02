@@ -84,10 +84,8 @@ struct GraphLabelBackoffAcceptanceTests {
     }
 
     private static func ageBuild(_ f: GraphFixture, marker: CodeGraph.Marker, labelTriedAt: Date) throws {
-        // The 15-minute rebuild gate must open before the daily naming gate is exercised.
-        try CodeGraph.writeMarker(.init(commit: marker.commit, at: marker.at - CodeGraphBuilder.baseRebuildInterval,
-                                        shape: marker.shape, memoryAt: marker.memoryAt, labeledAt: nil,
-                                        labelTriedAt: labelTriedAt), in: f.store)
+        try CodeGraph.writeMarker(.init(commit: marker.commit, at: marker.at, shape: marker.shape, memoryAt: marker.memoryAt,
+                                        labeledAt: nil, labelTriedAt: labelTriedAt, fullAt: marker.fullAt), in: f.store)
     }
 }
 

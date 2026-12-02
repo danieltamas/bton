@@ -8,17 +8,20 @@ public actor CodeGraphBuilder {
     public static let buildTimeout: Duration = .seconds(1800)
     public static let niceness = 10
     /// graphify's CLI has no build command: the code rebuild is a function of its `watch` module.
-    public static let script = "from graphify.watch import _rebuild_code; from pathlib import Path; import sys; "
-        + "sys.exit(0 if _rebuild_code(Path('.')) else 1)"
+    /// Incremental: graphify re-reads only the files its manifest says changed (with no manifest it
+    /// builds in full). Measured on kazu, graphify 0.9.125, 24 cores (2026-12-02): 20-22 s per base
+    /// move against 33-36 s for a full build, no node lost; it drops about 10 of 111,000 links of
+    /// unchanged files, which the daily full build restores (`fullRebuildInterval`).
+    public static func script(full: Bool) -> String {
+        "from graphify.watch import _rebuild_code; from pathlib import Path; import sys; "
+            + "sys.exit(0 if _rebuild_code(Path('.')\(full ? "" : ", incremental=True")) else 1)"
+    }
     static let item = "graph"
     static let missingPython = "graphify's Python not found; set it in Settings > Agents"
 
-    /// A moved base rebuilds the graph once the last build is this old: a graph a few merges
-    /// behind serves an agent as well (the marker names its commit), a rebuild per merge did not.
-    public static let baseRebuildInterval: TimeInterval = 15 * 60
-    /// Memory newer than the graph rebuilds it once the last build is this old: a sync's export
-    /// lands in the files at once, the graph's index follows at most this much later.
-    public static let memoryRebuildInterval: TimeInterval = 30 * 60
+    /// Every base move and memory change updates the graph at once, incrementally; a full build
+    /// runs when there is no graph or its shape changed, and once this long after the last one.
+    public static let fullRebuildInterval: TimeInterval = 24 * 60 * 60
     /// The communities get names from the model this often, in the build that follows: a
     /// rebuild keeps the names it can match and names the rest after their biggest node.
     public static let labelInterval: TimeInterval = 24 * 60 * 60
@@ -150,14 +153,15 @@ public actor CodeGraphBuilder {
         // whether or not the graph is rebuilt, so a job's query lands on the current file.
         let memory = await refreshMemory(slug: slug, store: store, ghPath: ghPath, jobs: jobs, environment: environment,
                                          log: log, problem: memoryProblem)
-        // The search index follows every base move and memory change, file by file, before a
-        // rebuild is staged (the staged store copies it); the graph itself rebuilds at most every
-        // `baseRebuildInterval`. The launcher is checked here, where the graphify Python is known.
+        // The launcher is checked here, where the graphify Python is known. The search index is
+        // brought up to the published graph after any update below, and also when nothing changed
+        // (a missing or outdated index rebuilds itself).
         if let problem = GraphSearch.installLauncher(python: python) { log("graph \(slug): \(GraphSearch.program) not installed: \(problem)") }
-        let indexed = await GraphSearch.refreshIndex(tree: worktree, store: store, python: python, runner: runner)
-        if !indexed.contains(": 0 read, 0 gone") { log("graph \(slug): \(indexed)") }
         guard let reason = GraphMemory.rebuildReason(marker: CodeGraph.marker(in: store), built: CodeGraph.isBuilt(store),
-                                                     tip: tip, memory: memory, now: .now) else { return }
+                                                     tip: tip, memory: memory, now: .now) else {
+            await refreshIndex(slug: slug, worktree: worktree, store: store, python: python, runner: runner, log: log)
+            return
+        }
         switch try CodeGraph.link(into: clone, store: store) {
         case .moved: log("graph \(slug): moved \(clone.path)/\(CodeGraph.linkName) into \(store.path)")
         case let .kept(reason): log("graph \(slug): \(clone.path): \(reason)")
@@ -172,16 +176,18 @@ public actor CodeGraphBuilder {
         // graphify reads the memory as files of the tree, a real copy (a link would be one entry).
         try GraphMemory.copy(into: worktree, store: store)
         let started = Date.now
+        let previousMarker = CodeGraph.marker(in: store)
+        let full = CodeGraph.needsFullBuild(previousMarker, now: started)
         let buildLog = try BuildLog(at: staging.appendingPathComponent(CodeGraph.buildLogName))
         do {
-            let result = try await runner.run("/usr/bin/nice", ["-n", String(niceness), python, "-c", script], in: worktree,
+            let result = try await runner.run("/usr/bin/nice", ["-n", String(niceness), python, "-c", script(full: full)], in: worktree,
                                               environment: ["GIT_TERMINAL_PROMPT": "0"], timeout: buildTimeout,
                                               output: { buildLog.append($0) })
             guard result.status == 0, CodeGraph.isBuilt(staging) else {
                 let stderr = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw BuildFailure.exited(result.status, String(stderr.suffix(200)))
             }
-            let previous = CodeGraph.marker(in: store)
+            let previous = previousMarker
             var labeledAt = previous?.labeledAt, labelTriedAt = previous?.labelTriedAt
             let labelsExist = FileManager.default.fileExists(atPath: staging.appendingPathComponent(CodeGraph.labelsName).path)
             if let why = CodeGraph.labelReason(marker: previous, labelsExist: labelsExist, now: .now) {
@@ -194,9 +200,10 @@ public actor CodeGraphBuilder {
             }
             // The marker travels with its graph: a reader never sees one generation's graph with another's marker.
             try CodeGraph.writeMarker(.init(commit: tip, at: .now, shape: CodeGraph.shape, memoryAt: memory?.updatedAt,
-                                            labeledAt: labeledAt, labelTriedAt: labelTriedAt), in: staging)
+                                            labeledAt: labeledAt, labelTriedAt: labelTriedAt,
+                                            fullAt: full ? started : previousMarker?.fullAt), in: staging)
             try publish(staging, as: store)
-            log("graph \(slug): built at \(tip.prefix(8)) in \(Int(Date.now.timeIntervalSince(started)))s (\(reason))")
+            log("graph \(slug): \(full ? "built in full" : "updated") at \(tip.prefix(8)) in \(Int(Date.now.timeIntervalSince(started)))s (\(reason))")
         } catch ProcessRunner.Failure.timedOut {
             log("graph \(slug): build timed out after \(Int(buildTimeout.components.seconds / 60)) minutes")
         } catch let BuildFailure.exited(status, stderr) {
@@ -205,6 +212,15 @@ public actor CodeGraphBuilder {
         try? FileManager.default.removeItem(at: staging)
         // Whatever happened, the tree reads the published graph, like every other checkout.
         if CodeGraph.isBuilt(store) { _ = try point(worktree, at: store) }
+        await refreshIndex(slug: slug, worktree: worktree, store: store, python: python, runner: runner, log: log)
+    }
+
+    /// The search index follows the published graph: the files whose git blob changed since its
+    /// last update are re-read, with the graph's own symbols for them (no second parse).
+    private static func refreshIndex(slug: String, worktree: URL, store: URL, python: String, runner: ProcessRunner,
+                                     log: @Sendable (String) -> Void) async {
+        let indexed = await GraphSearch.refreshIndex(tree: worktree, store: store, python: python, runner: runner)
+        if !indexed.contains(": 0 read, 0 gone") { log("graph \(slug): \(indexed)") }
     }
 
     /// `graphify label` on the staging graph: claude -p names every community, and graphify

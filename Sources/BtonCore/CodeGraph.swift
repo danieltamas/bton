@@ -261,16 +261,28 @@ public enum CodeGraph {
         public var labeledAt: Date?
         /// When it last tried, whether or not the names came: a failed run waits the interval too.
         public var labelTriedAt: Date?
+        /// When graphify last built this graph in full; nil when every build since the marker had
+        /// this field was incremental, or before it existed.
+        public var fullAt: Date?
 
         public init(commit: String, at: Date, shape: Int? = nil, memoryAt: Date? = nil, labeledAt: Date? = nil,
-                    labelTriedAt: Date? = nil) {
+                    labelTriedAt: Date? = nil, fullAt: Date? = nil) {
             self.commit = commit
             self.at = at
             self.shape = shape
             self.memoryAt = memoryAt
             self.labeledAt = labeledAt
             self.labelTriedAt = labelTriedAt
+            self.fullAt = fullAt
         }
+    }
+
+    /// A full build when there is no graph, its shape is not this Bton's, or the last full build
+    /// is `CodeGraphBuilder.fullRebuildInterval` old (incremental updates drop a few links of
+    /// unchanged files; a full build restores them). Otherwise graphify updates incrementally.
+    public static func needsFullBuild(_ marker: Marker?, now: Date) -> Bool {
+        guard let marker, marker.shape == shape, let fullAt = marker.fullAt else { return true }
+        return now.timeIntervalSince(fullAt) >= CodeGraphBuilder.fullRebuildInterval
     }
 
     /// graphify's community names, beside the graph; a rebuild keeps them and names a community

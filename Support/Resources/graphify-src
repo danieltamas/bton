@@ -234,8 +234,8 @@ def update_index(root, graph, full):
     if db.execute("SELECT value FROM meta WHERE key='shape'").fetchone() not in (None, (SHAPE,)):
         db.close(); os.remove(staging)
         return update_index(root, graph, True)
-    # The graph (86 MB on kazu, 1 s to read) only when it changed since the last update or a
-    # file must be read without the extractor: the links come from it, symbols from the files.
+    # The graph (86 MB on kazu, 1 s to read) only when it changed since the last update or a file
+    # changed: the links and every file's symbols come from it.
     graph_stamp = str(os.stat(graph).st_mtime_ns)
     graph_changed = db.execute("SELECT value FROM meta WHERE key='graph'").fetchone() != (graph_stamp,)
     loaded = {}
@@ -260,28 +260,10 @@ def update_index(root, graph, full):
     for path in gone:
         db.execute("DELETE FROM chunks WHERE path = ?", (path,))
         db.execute("DELETE FROM files WHERE path = ?", (path,))
-    # A changed file's symbols come from the file itself (graphify's per-file extractor, 5-40 ms
-    # a file): the graph is rebuilt at most every 15 minutes, the index on every base move.
-    extractor = None
-    if changed:
-        try:
-            from pathlib import Path
-            from graphify.extract import _get_extractor as extractor
-        except ImportError:
-            pass
+    # A changed file's symbols come from the graph, which Bton updates on every base move before
+    # this runs: one parse of each file, by graphify.
     for path in changed:
-        symbols = None
-        if extractor:
-            try:
-                fn = extractor(Path(os.path.join(root, path)))
-                if fn:
-                    fresh = fn(Path(os.path.join(root, path)))
-                    symbols = symbol_starts([{**n, "source_file": path} for n in fresh.get("nodes", []) if n.get("source_file")])[path]
-            except Exception:
-                pass  # the graph's symbols, or the header alone: a file the extractor cannot read is still indexed
-        if symbols is None:
-            symbols = graph_data()["starts"].get(path, [])
-        index_file(db, root, path, tracked[path], symbols)
+        index_file(db, root, path, tracked[path], graph_data()["starts"].get(path, []))
     if graph_changed:
         index_edges(db, graph_data()["nodes"], graph_data()["links"])
     index_memory(db, os.path.join(out_dir, "memory"))

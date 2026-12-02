@@ -136,9 +136,8 @@ struct GraphLabelAcceptanceTests {
 
     private static func ageBuild(_ f: GraphFixture, labeledAt: Date?) throws {
         let built = try #require(CodeGraph.marker(in: f.store))
-        // A moved base must be eligible to rebuild before naming can be considered again.
-        try CodeGraph.writeMarker(.init(commit: built.commit, at: built.at - CodeGraphBuilder.baseRebuildInterval,
-                                        shape: built.shape, memoryAt: built.memoryAt, labeledAt: labeledAt), in: f.store)
+        try CodeGraph.writeMarker(.init(commit: built.commit, at: built.at, shape: built.shape, memoryAt: built.memoryAt,
+                                        labeledAt: labeledAt, fullAt: built.fullAt), in: f.store)
     }
 }
 

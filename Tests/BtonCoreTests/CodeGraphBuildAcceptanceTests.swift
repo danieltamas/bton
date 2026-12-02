@@ -53,10 +53,6 @@ struct CodeGraphBuildAcceptanceTests {
         defer { f.remove() }
         await f.refresh()
         await f.builder.waitForBuilds()
-        // A moved base rebuilds once the last build is the base interval old: the first is dated so.
-        let built = try #require(CodeGraph.marker(in: f.store))
-        try CodeGraph.writeMarker(.init(commit: built.commit, at: built.at - CodeGraphBuilder.baseRebuildInterval,
-                                        shape: built.shape, memoryAt: built.memoryAt), in: f.store)
         let first = try Data(contentsOf: f.store.appendingPathComponent("bton-build.json"))
         let nextTip = try await f.commitOnOrigin("second")
         #expect(nextTip != f.tip)

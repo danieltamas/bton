@@ -27,7 +27,7 @@ public enum GraphSearch {
     public static func binDirectory(home: BtonHome = BtonHome()) -> URL { home.url.appendingPathComponent("bin", isDirectory: true) }
 
     /// Writes `~/.bton/bin/graphify-src`, which runs the bundle's script with the Python that has
-    /// graphify (the index builder needs graphify's extractor; the reader needs only SQLite).
+    /// graphify (the same interpreter Bton builds the graph with; the script needs only SQLite).
     /// Rewritten only when it would change. Nil when it is in place, else why not.
     @discardableResult
     public static func installLauncher(python: String, home: BtonHome = BtonHome(), script: String? = script) -> String? {
@@ -47,8 +47,8 @@ public enum GraphSearch {
     }
 
     /// Brings the store's index up to `tree` (the base checkout the graph is built from): only
-    /// files whose git blob changed since the last update are read again, and the memory's
-    /// changed docs. Run before a graph rebuild is staged, so the staged store carries it.
+    /// files whose git blob changed since the last update are read again, with the graph's
+    /// symbols, and the memory's changed docs. Run after the graph is published.
     public static func refreshIndex(tree: URL, store: URL, python: String, runner: ProcessRunner = ProcessRunner()) async -> String {
         guard let script else { return "not in this build" }
         let graph = store.appendingPathComponent("graph.json").path

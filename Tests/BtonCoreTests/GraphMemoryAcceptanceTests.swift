@@ -105,7 +105,8 @@ struct GraphMemoryAcceptanceTests {
         let old = now.addingTimeInterval(-3600)
         func marker(_ commit: String = "tip", shape: Int? = CodeGraph.shape,
                     age: TimeInterval = 31 * 60, memoryAt: Date? = old) -> CodeGraph.Marker {
-            .init(commit: commit, at: now.addingTimeInterval(-age), shape: shape, memoryAt: memoryAt)
+            .init(commit: commit, at: now.addingTimeInterval(-age), shape: shape, memoryAt: memoryAt,
+                  fullAt: now.addingTimeInterval(-60))
         }
         let cases: [(CodeGraph.Marker?, Bool, GraphMemory.State?, String?)] = [
             (nil, true, memory, "no graph"),
@@ -114,7 +115,7 @@ struct GraphMemoryAcceptanceTests {
             (marker(shape: nil), true, memory, "graph shape"),
             (marker(), true, memory, "memory newer than the graph"),
             (marker(memoryAt: nil), true, memory, "memory newer than the graph"),
-            (marker(age: 5 * 60), true, memory, nil),
+            (marker(age: 5 * 60), true, memory, "memory newer than the graph"),
             (marker(memoryAt: now), true, memory, nil),
             (marker(), true, nil, nil)
         ]
@@ -124,7 +125,6 @@ struct GraphMemoryAcceptanceTests {
             else { #expect(reason == nil) }
         }
         #expect(CodeGraph.shape == 5) // Raised twice on 2026-10-30 (the redaction rule, graphify's ignore file in the build tree) and on 2026-10-31 (the SQL grammar).
-        #expect(CodeGraphBuilder.memoryRebuildInterval == 30 * 60)
     }
 
     @Test func markerDecodesWithoutNewFields() throws {
@@ -212,22 +212,21 @@ struct GraphMemoryAcceptanceTests {
         #expect(CodeGraph.marker(in: f.store)?.commit == marker.commit)
     }
 
-    @Test func memoryNewerRebuildsAfterInterval() async throws {
+    @Test func memoryNewerUpdatesAtOnceThenTheGraphIsCurrent() async throws {
         let f = try await GraphFixture.make(python: .succeeds)
         defer { f.remove() }
         await f.refresh()
         await f.builder.waitForBuilds()
         let now = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970))
         let runs = try f.pythonRuns()
+        let built = try #require(CodeGraph.marker(in: f.store))
+        // Behavior change: no cooldown; a graph built a minute ago updates for newer memory.
         try Self.state(now, into: f.store)
-        try Self.save(.init(commit: f.tip, at: now.addingTimeInterval(-31 * 60),
-                            shape: CodeGraph.shape, memoryAt: now.addingTimeInterval(-3600)), into: f.store)
+        try Self.save(.init(commit: f.tip, at: now.addingTimeInterval(-60), shape: CodeGraph.shape,
+                            memoryAt: now.addingTimeInterval(-3600), fullAt: built.fullAt), into: f.store)
         await f.refresh()
         await f.builder.waitForBuilds()
         #expect(try f.pythonRuns() == runs + 1)
-        // Keep memory newer so this checks the cooldown, not equality after the build.
-        try Self.save(.init(commit: f.tip, at: now, shape: CodeGraph.shape,
-                            memoryAt: now.addingTimeInterval(-3600)), into: f.store)
         await f.refresh()
         await f.builder.waitForBuilds()
         #expect(try f.pythonRuns() == runs + 1)
