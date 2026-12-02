@@ -148,6 +148,19 @@ public struct FeatureFacts: Sendable, Equatable {
         return facts
     }
 
+    /// The numbers whose facts can still change: never read (or not found), an open issue or
+    /// PR, and a closed one that the sync's lists show open again. A merged PR is final, and so is
+    /// a closed issue or PR while it stays off the open lists.
+    static func unsettled(_ numbers: [Int], known: FeatureFacts, openIssues: Set<Int>, openPullRequests: Set<Int>) -> [Int] {
+        numbers.filter { number in
+            if let pr = known.pullRequests[number] {
+                return pr.state == "OPEN" || (pr.state == "CLOSED" && openPullRequests.contains(number))
+            }
+            if let issue = known.issues[number] { return issue.open || openIssues.contains(number) }
+            return true
+        }
+    }
+
     public mutating func merge(_ other: FeatureFacts) {
         issues.merge(other.issues) { _, new in new }
         pullRequests.merge(other.pullRequests) { _, new in new }

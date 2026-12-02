@@ -37,6 +37,8 @@ struct FeatureState: Sendable {
     var registryHash = 0
     var facts = FeatureFacts()
     var factsAt: Date?
+    /// When every linked number was last read, not only the unsettled ones.
+    var allFactsAt: Date?
     var report: FeatureReport?
     var lastProblem: String?
 }
@@ -44,6 +46,10 @@ struct FeatureState: Sendable {
 extension Engine {
     /// Facts older than this are read again at the next sync, whatever happened.
     static let factsEvery: TimeInterval = 600
+    /// Between these, a due read asks only for the unsettled numbers (`FeatureFacts.unsettled`):
+    /// all 1,160 of kazu's links took 52 s a read (2026-12-02). The full read catches what the
+    /// open lists cannot show, such as an issue reopened past the issue read's pages.
+    static let allFactsEvery: TimeInterval = 6 * 3_600
 
     /// The repo's report for this tick: the registry from the branch PRs merge into, the facts
     /// when due, the standings always. Its own failure never marks the repo unread.
@@ -70,7 +76,19 @@ extension Engine {
                 let hash = data?.hashValue ?? 0
                 if Self.factsDue(state, hash: hash, merged: merged, issues: openIssues[key] ?? [], now: .now) {
                     let factsStarted = Date.now
-                    state.facts = try await github.featureFacts(repo: repo.slug, numbers: registry.linkedNumbers)
+                    // Every number now and then; otherwise only those whose facts can still change.
+                    let full = state.allFactsAt.map { Date.now.timeIntervalSince($0) >= Self.allFactsEvery } ?? true
+                    let numbers = full ? registry.linkedNumbers
+                        : FeatureFacts.unsettled(registry.linkedNumbers, known: state.facts,
+                                                 openIssues: Set((openIssues[key] ?? []).map(\.number)),
+                                                 openPullRequests: Set(pullRequests.map(\.number)))
+                    let fresh = try await github.featureFacts(repo: repo.slug, numbers: numbers)
+                    if full {
+                        state.facts = fresh
+                        state.allFactsAt = .now
+                    } else {
+                        state.facts.merge(fresh)
+                    }
                     timing.add("\(repo.slug.split(separator: "/").last ?? "") facts", Date.now.timeIntervalSince(factsStarted))
                     state.factsAt = .now
                     state.registryHash = hash
