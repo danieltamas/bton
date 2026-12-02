@@ -289,7 +289,7 @@ extension Engine {
     /// What an issue's timeline said when it was read on its own, and GitHub's `updatedAt` then.
     /// A label, an assignment or a comment moves `updatedAt`, so while it is the same nothing the
     /// timeline holds has changed, and the page's cut copy takes the whole one's place.
-    struct WholeRead: Equatable {
+    struct WholeRead: Codable, Equatable {
         let updatedAt: Date
         let stateChangedAt: Date?
         let labelEvents: [LabelEvent]

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A repo's registry with every feature's standing, as the repo page shows it.
@@ -34,7 +35,8 @@ public struct FeatureReport: Sendable, Equatable {
 /// What the engine keeps between ticks per repo: the facts cost one GitHub query per 50 links,
 /// so they are read again only when something could have changed them.
 struct FeatureState: Sendable {
-    var registryHash = 0
+    /// The registry file's SHA-256: it holds across launches, unlike Swift's `hashValue`.
+    var registryHash = ""
     var facts = FeatureFacts()
     var factsAt: Date?
     /// When every linked number was last read, not only the unsettled ones.
@@ -73,7 +75,7 @@ extension Engine {
             report = FeatureReport(repo: repo.slug, registry: status, hasRelease: hasRelease)
             report.previewPullRequest = preview
             if let registry = status.registry {
-                let hash = data?.hashValue ?? 0
+                let hash = data.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } ?? ""
                 if Self.factsDue(state, hash: hash, merged: merged, issues: openIssues[key] ?? [], now: .now) {
                     let factsStarted = Date.now
                     // Every number now and then; otherwise only those whose facts can still change.
@@ -132,7 +134,7 @@ extension Engine {
 
     /// Facts are read when none were, the registry changed, they are older than `factsEvery`,
     /// or a PR merged or an issue appeared since they were read.
-    static func factsDue(_ state: FeatureState, hash: Int, merged: [MergedPullRequest], issues: [OpenIssue], now: Date) -> Bool {
+    static func factsDue(_ state: FeatureState, hash: String, merged: [MergedPullRequest], issues: [OpenIssue], now: Date) -> Bool {
         guard let at = state.factsAt else { return true }
         if hash != state.registryHash || now.timeIntervalSince(at) >= factsEvery { return true }
         return merged.contains { $0.mergedAt > at } || issues.contains { $0.createdAt > at }

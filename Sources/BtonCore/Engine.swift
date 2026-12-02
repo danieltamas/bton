@@ -164,6 +164,8 @@ public actor Engine {
     /// only the issues changed since the last good read began (`issueDeltaFrom`).
     var fullIssueReads: [String: (at: Date, complete: Bool, pages: Int)] = [:]
     var issueDeltaFrom: [String: Date] = [:]
+    /// The saved reads (`SavedReads`) are loaded once, before the first sync reads anything.
+    var savedReadsLoaded = false
     static let fullIssueReadEvery: TimeInterval = 1_800
     /// Read back this far before the last read began: GitHub's `since` and the clocks may disagree a little.
     static let issueDeltaOverlap: TimeInterval = 120
@@ -328,46 +330,27 @@ public actor Engine {
             var failures: [String] = [], unread: Set<String> = []
             issuesReadThisTick = []
             let listsAt = Date.now
+            loadSavedReads(slugs: config.repos.map(\.slug))
             timing.lap("config")
-            for repo in config.repos {
-                let name = repo.slug.split(separator: "/").last.map(String.init) ?? repo.slug
-                // One repo GitHub won't read leaves the others' work to start.
-                do {
-                    let status = Flow.load(try await github.flowFile(repo: repo.slug, branch: repo.branch))
-                    snapshot.flows[repo.slug] = status
-                    // Taken before the read: a check read is never dated later than it was made.
-                    let checksAsOf = Date.now
-                    let read = try await github.openPullRequests(repo: repo.slug, clone: repo.clone)
-                    snapshot.me = read.viewer
-                    let pullRequests = read.pullRequests.map { FlowEngine.judged($0, flow: status.flow) }
-                    let merged = try await github.mergedPullRequests(repo: repo.slug)
-                    // A repo's lists land together or not at all: a half-read repo counts as unread.
-                    snapshot.openPullRequests += pullRequests
-                    snapshot.merged += merged
-                    noteWaits(pullRequests)
-                    noteComments(pullRequests)
-                    if let flow = status.flow { noteUncountedApprovals(pullRequests, flow: flow) }
-                    snapshot.defaultBranches[repo.slug] = read.defaultBranch
-                    let kept = RepoRead(repo: repo, status: status, viewer: read.viewer, defaultBranch: read.defaultBranch,
-                                        pullRequests: pullRequests, merged: merged, at: .now, checksAsOf: checksAsOf)
-                    reads.append(kept)
-                    lastReads[repo.slug.lowercased()] = kept
-                    snapshot.flakes += await recordFlakes(pullRequests, repo: repo.slug, label: repo.labelsFlakes(me: read.viewer))
-                    timing.lap("\(name) prs")
-                    // A flow with issue moves is about the issues nobody looked at, which are the
-                    // oldest: every page is read, not the newest one.
-                    if repo.worksIssues(me: read.viewer), status.flow?.issues?.isEmpty == false { issuePages[repo.slug.lowercased()] = Self.issuePageCap }
-                    await readIssues(repo.slug)
-                    timing.lap("\(name) issues")
-                    snapshot.features[repo.slug] = await readFeatures(repo: repo, flow: status.flow, defaultBranch: read.defaultBranch,
-                                                                      viewer: read.viewer, merged: merged, pullRequests: pullRequests)
-                    timing.lap("\(name) features")
-                } catch {
-                    failures.append("\(repo.slug): \(error.localizedDescription)")
+            // One repo GitHub won't read leaves the others' work to start.
+            for outcome in await readRepos(config.repos) {
+                let repo = outcome.repo
+                if let status = outcome.status { snapshot.flows[repo.slug] = status }
+                guard let read = outcome.read else {
+                    failures.append(outcome.failure ?? "\(repo.slug): not read")
                     unread.insert(repo.slug.lowercased())
-                    timing.lap("\(name) failed")
+                    continue
                 }
+                // A repo's lists land together or not at all: a half-read repo counts as unread.
+                snapshot.me = read.viewer
+                snapshot.openPullRequests += read.pullRequests
+                snapshot.merged += read.merged
+                snapshot.defaultBranches[repo.slug] = read.defaultBranch
+                snapshot.flakes += outcome.flakes
+                if let features = outcome.features { snapshot.features[repo.slug] = features }
+                reads.append(read)
             }
+            timing.lap("repos")
             snapshot.problem = failures.isEmpty ? nil : failures.joined(separator: "\n")
             snapshot.unread = unread
             snapshot.listsAt = listsAt
@@ -944,7 +927,7 @@ public actor Engine {
 
     /// A PR that waits says so in the log once per head, at the sync that first reads it: the row
     /// shows what it waits for, the log keeps since when (kazu #1095 sat six hours with neither).
-    private func noteWaits(_ pullRequests: [PullRequest]) {
+    func noteWaits(_ pullRequests: [PullRequest]) {
         for pr in pullRequests {
             guard let wait = pr.waiting, waitsNoted.insert("\(pr.id)@\(pr.headSha)").inserted else { continue }
             log("\(pr.id): \(wait.summary)")
@@ -954,7 +937,7 @@ public actor Engine {
     /// An approval that does not count for the head (it names the start of a commit's id, or a
     /// commit under a merge no review is carried over) says why in the log, once per head and
     /// reason: the row says it too, and the log keeps when it began.
-    private func noteUncountedApprovals(_ pullRequests: [PullRequest], flow: Flow) {
+    func noteUncountedApprovals(_ pullRequests: [PullRequest], flow: Flow) {
         for pr in pullRequests {
             guard let note = FlowEngine.uncountedApproval(of: pr, flow: flow),
                   uncountedNoted.insert("\(pr.id)@\(pr.headSha) \(note)").inserted else { continue }
@@ -1005,7 +988,7 @@ public actor Engine {
     /// A check read failed on an earlier tick and green now, on the same head, is recorded in
     /// `flakes.json`, so a fix move on that check is told to rerun before it changes code, and
     /// with `label` the PR gets its `flaky:<check>` label. Nothing here softens a check.
-    private func recordFlakes(_ pullRequests: [PullRequest], repo: String, label: Bool) async -> [Flake] {
+    func recordFlakes(_ pullRequests: [PullRequest], repo: String, label: Bool) async -> [Flake] {
         let slug = repo.lowercased()
         var flips = Flakes.flips(previous: checkStates[slug] ?? [:], pullRequests: pullRequests, repo: repo, now: .now)
         checkStates[slug] = Flakes.states(pullRequests)

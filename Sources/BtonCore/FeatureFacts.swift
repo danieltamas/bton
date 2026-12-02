@@ -2,8 +2,8 @@ import Foundation
 
 /// What GitHub knows about the issues and PRs a registry links: enough for every status and its
 /// date, read in one GraphQL query per `chunk` numbers rather than one call per link.
-public struct FeatureFacts: Sendable, Equatable {
-    public struct IssueFact: Sendable, Equatable {
+public struct FeatureFacts: Codable, Sendable, Equatable {
+    public struct IssueFact: Codable, Sendable, Equatable {
         public let number: Int
         public let open: Bool
         public let createdAt: Date
@@ -20,7 +20,7 @@ public struct FeatureFacts: Sendable, Equatable {
         }
     }
 
-    public struct PullRequestFact: Sendable, Equatable {
+    public struct PullRequestFact: Codable, Sendable, Equatable {
         public let number: Int
         /// OPEN, MERGED or CLOSED, as GitHub says.
         public let state: String

@@ -1,7 +1,7 @@
 import Foundation
 
 /// An open issue as one sync reads it: enough to find a question put to the owner.
-public struct OpenIssue: Hashable, Sendable {
+public struct OpenIssue: Codable, Hashable, Sendable {
     public let repo: String
     public let number: Int
     public let title: String
@@ -98,7 +98,7 @@ public struct LabelEvent: Codable, Hashable, Sendable {
     }
 }
 
-public struct IssueComment: Hashable, Sendable {
+public struct IssueComment: Codable, Hashable, Sendable {
     /// GitHub's databaseId, as text.
     public let id: String
     public let author: String?
