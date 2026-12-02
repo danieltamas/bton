@@ -79,7 +79,9 @@ struct CodeGraphBuildAcceptanceTests {
         await f.builder.refresh(repo: f.repo, branch: "main", python: nil, ghPath: f.gh)
         await f.builder.refresh(repo: f.repo, branch: "main", python: nil, ghPath: f.gh)
         await f.builder.waitForBuilds()
-        #expect(f.log.filter { $0 == "graph \(f.repo.slug): graphify's Python not found; set it in Settings > Agents" }.count == 1)
+        #expect(f.log.filter { $0 == "graph \(f.repo.slug): \(CodeGraphBuilder.missingPython)" }.count == 1)
+        // Behavior change: no Python starts Bton's own install, once.
+        #expect(f.log.filter { $0 == GraphFixture.installed }.count == 1)
         #expect(!CodeGraph.isBuilt(f.store))
         #expect(CodeGraph.marker(in: f.store) == nil)
         #expect(try f.pythonRuns() == 0)
@@ -144,6 +146,8 @@ struct GraphFixture {
     var python: String { root.appendingPathComponent("python").path }
     var gh: String { "/usr/bin/true" }
     var log: [String] { messages.lines }
+    /// What the fake install adds to the log: tests never make a real venv.
+    static let installed = "fake graphify install"
 
     static func make(python: PythonBehavior, codeGraph: Bool = true, claude: String? = "/usr/bin/true") async throws -> Self {
         let base = try await SupervisionRunFixture.make()
@@ -153,7 +157,8 @@ struct GraphFixture {
             let tip = try await git(["rev-parse", "HEAD"], in: base.clone)
             let messages = GraphMessages()
             // A claude that exists on every Mac: the naming step reaches the graphify CLI check, not PATH.
-            let builder = CodeGraphBuilder(home: base.home, claude: { claude }, log: { messages.append($0) })
+            let builder = CodeGraphBuilder(home: base.home, claude: { claude }, install: { messages.append(installed); return nil },
+                                           log: { messages.append($0) })
             let f = Self(base: base, repo: repo, tip: tip, builder: builder, messages: messages)
             try f.setPython(python)
             return f
@@ -179,6 +184,8 @@ struct GraphFixture {
         set -eu
         # The SQL grammar probe, once a session before the first build: this Python has it.
         [ "${2:-}" = '\(CodeGraph.sqlGrammarProbe)' ] && exit 0
+        # The version probe, once a session: the graphify Bton pins.
+        [ "${2:-}" = '\(GraphRepair.versionProbe)' ] && { echo \(GraphRepair.graphifyVersion); exit 0; }
         printf 'run\\n' >> '\(root.appendingPathComponent("python-runs").path)'
         printf '%s\\n' "$@" > '\(root.appendingPathComponent("python-argv").path)'
         /usr/bin/git rev-parse HEAD > '\(root.appendingPathComponent("python-head").path)'

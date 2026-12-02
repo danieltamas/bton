@@ -87,8 +87,7 @@ private struct GraphifyPythonField: View {
     }
 }
 
-/// Runs `CodeGraph.installSteps` in order, with uv when this Mac has it, else with the first
-/// Python that passes the probe; a failed step's last output lines are the problem.
+/// The Install graphify button: `CodeGraph.install`, the same install the builder runs on its own.
 @MainActor @Observable
 final class GraphifyInstaller {
     private(set) var running = false
@@ -102,45 +101,13 @@ final class GraphifyInstaller {
         problem = nil
         Task {
             defer { running = false }
-            let runner = ProcessRunner()
-            guard let steps = await Self.steps(runner) else {
-                problem = "No uv and no Python 3.10 or newer that runs native (\(CodeGraph.machine)) was found. "
-                    + "Install uv (astral.sh/uv) or Python from python.org, then press again."
+            if let failure = await CodeGraph.install(runner: ProcessRunner()) {
+                problem = failure
                 return
-            }
-            for step in steps {
-                do {
-                    let result = try await runner.run(step[0], Array(step.dropFirst()), timeout: .seconds(600))
-                    guard result.status == 0 else {
-                        problem = "\(step.joined(separator: " ")) failed: " + Self.tail(result)
-                        return
-                    }
-                } catch {
-                    problem = "\(step.joined(separator: " ")) failed: \(error.localizedDescription)"
-                    return
-                }
             }
             finished = true
             then()
         }
-    }
-
-    private static func steps(_ runner: ProcessRunner) async -> [[String]]? {
-        let tools = CodeGraph.installTools()
-        if let uv = tools.uv.first { return CodeGraph.installSteps(uv: uv) }
-        let machine = CodeGraph.machine
-        for python in tools.pythons {
-            guard let probe = try? await runner.run(python, ["-c", CodeGraph.installPythonProbe], timeout: .seconds(30)),
-                  probe.status == 0, CodeGraph.installPythonFits(String(decoding: probe.stdout, as: UTF8.self), machine: machine)
-            else { continue }
-            return CodeGraph.installSteps(python: python)
-        }
-        return nil
-    }
-
-    private static func tail(_ result: ProcessOutput) -> String {
-        let text = result.stderr.isEmpty ? String(decoding: result.stdout, as: UTF8.self) : result.stderr
-        return text.split(separator: "\n").suffix(3).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

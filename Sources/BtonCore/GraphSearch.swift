@@ -49,18 +49,27 @@ public enum GraphSearch {
     /// Brings the store's index up to `tree` (the base checkout the graph is built from): only
     /// files whose git blob changed since the last update are read again, with the graph's
     /// symbols, and the memory's changed docs. Run after the graph is published.
-    public static func refreshIndex(tree: URL, store: URL, python: String, runner: ProcessRunner = ProcessRunner()) async -> String {
-        guard let script else { return "not in this build" }
+    /// An update that fails is followed at once by a full one, which reads nothing of the old index
+    /// (a damaged index fails every update that copies it). `ok` false: the full one failed too,
+    /// so the graph itself is suspect.
+    public static func refreshIndex(tree: URL, store: URL, python: String, runner: ProcessRunner = ProcessRunner()) async -> (summary: String, ok: Bool) {
+        guard let script else { return ("not in this build", true) }
         let graph = store.appendingPathComponent("graph.json").path
-        guard FileManager.default.fileExists(atPath: graph) else { return "no graph yet" }
-        do {
-            let result = try await runner.run("/usr/bin/nice", ["-n", "10", python, script, "--index", "--graph", graph], in: tree,
-                                              environment: ["GIT_TERMINAL_PROMPT": "0", "PATH": Executables.searchPath], timeout: .seconds(15 * 60))
-            let out = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return result.status == 0 ? out : "failed (exit \(result.status)): \(String(result.stderr.suffix(200)))"
-        } catch {
-            return "failed: \(error.localizedDescription)"
+        guard FileManager.default.fileExists(atPath: graph) else { return ("no graph yet", true) }
+        var failures: [String] = []
+        for full in [false, true] {
+            do {
+                let result = try await runner.run("/usr/bin/nice", ["-n", "10", python, script, "--index", "--graph", graph] + (full ? ["--full"] : []),
+                                                  in: tree, environment: ["GIT_TERMINAL_PROMPT": "0", "PATH": Executables.searchPath],
+                                                  timeout: .seconds(15 * 60))
+                let out = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if result.status == 0 { return (failures.isEmpty ? out : "\(out) (rebuilt after: \(failures[0]))", true) }
+                failures.append("failed (exit \(result.status)): \(String(result.stderr.suffix(200)))")
+            } catch {
+                failures.append("failed: \(error.localizedDescription)")
+            }
         }
+        return (failures.joined(separator: "; then in full "), false)
     }
 
     /// What Bton puts in a job's prompt: the answer to the job's question, run in its worktree

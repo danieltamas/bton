@@ -42,6 +42,9 @@ struct CodeGraphConfigAcceptanceTests {
         try "#!/bin/sh\n".write(to: file, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         #expect(CodeGraph.python(configured: file.path, home: home) == nil)
+        // Behavior change: a configured Python that went away falls back to the venv Bton installs.
+        let venv = try executable(".venvs/graphifyy-arm64/bin/python", home: home)
+        #expect(CodeGraph.python(configured: file.path, home: home) == venv.path)
     }
 
     @Test func pythonFallsBackToVenv() throws {

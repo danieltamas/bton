@@ -224,7 +224,16 @@ def update_index(root, graph, full):
     if os.path.exists(staging):
         os.remove(staging)
     if os.path.exists(final) and not full:
-        src, dst = sqlite3.connect(final), sqlite3.connect(staging)
+        # A damaged index is made again in full, never copied forward into every later update.
+        src = sqlite3.connect(final)
+        try:
+            sound = src.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        except sqlite3.DatabaseError:
+            sound = False
+        if not sound:
+            src.close()
+            return update_index(root, graph, True)
+        dst = sqlite3.connect(staging)
         src.backup(dst)
         src.close()
         db = dst
@@ -596,7 +605,12 @@ def main():
             sys.exit("graphify-src: this graph is kept by Bton and its index is current; ask your question instead")
         build_index(tree, graph, a.full)
     elif a.question:
-        answer(a, tree, graph)
+        # A damaged index or graph is Bton's to rebuild (its next sync does); the agent gets one
+        # plain line and searches the tree meanwhile, never a traceback.
+        try:
+            answer(a, tree, graph)
+        except (sqlite3.DatabaseError, json.JSONDecodeError) as e:
+            sys.exit(f"graphify-src: the index cannot be read ({e}); Bton rebuilds it at its next sync. Search the tree for now")
     else:
         ap.print_usage()
 

@@ -16,7 +16,8 @@ public enum CodeGraph {
 
     /// graphify's package on PyPI, with its SQL grammar: the base package parses no `.sql` file
     /// (lexito's 187 migrations were a warning in every build log), the `sql` extra adds tree-sitter-sql.
-    public static let installPackage = "graphifyy[sql]"
+    /// Pinned to `GraphRepair.graphifyVersion`: an install or repair never pulls a graphify no one measured.
+    public static let installPackage = "graphifyy[sql]==\(GraphRepair.graphifyVersion)"
     /// Run with `-c`: exits 0 on a Python whose graphify has the SQL grammar.
     public static let sqlGrammarProbe = "import tree_sitter_sql"
 
@@ -63,6 +64,50 @@ public enum CodeGraph {
         return [[python, "-m", "venv", venv], [venv + "/bin/python", "-m", "pip", "install", installPackage]]
     }
 
+    /// Whether `python` is the venv Bton installs (`installVenv`): only that one Bton repairs or
+    /// replaces; a venv a person made is theirs.
+    public static func isOwnVenv(_ python: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        python == home.appendingPathComponent(installVenv).path + "/bin/python"
+    }
+
+    /// The install steps for this Mac: with uv when it has one, else with the first Python that
+    /// passes the probe; nil when there is neither.
+    public static func installSteps(runner: ProcessRunner, home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> [[String]]? {
+        let tools = installTools(home: home)
+        if let uv = tools.uv.first { return installSteps(home: home, uv: uv) }
+        for python in tools.pythons {
+            guard let probe = try? await runner.run(python, ["-c", installPythonProbe], timeout: .seconds(30)),
+                  probe.status == 0, installPythonFits(String(decoding: probe.stdout, as: UTF8.self), machine: machine)
+            else { continue }
+            return installSteps(home: home, python: python)
+        }
+        return nil
+    }
+
+    /// Makes `installVenv` from nothing (a venv that is there is replaced, since a broken one is the
+    /// usual reason to run this) and installs graphify into it. Nil when every step exited 0, else
+    /// the problem.
+    public static func install(runner: ProcessRunner, home: URL = FileManager.default.homeDirectoryForCurrentUser) async -> String? {
+        guard let steps = await installSteps(runner: runner, home: home) else {
+            return "No uv and no Python 3.10 or newer that runs native (\(machine)) was found. "
+                + "Install uv (astral.sh/uv) or Python from python.org."
+        }
+        try? FileManager.default.removeItem(at: home.appendingPathComponent(installVenv))
+        for step in steps {
+            do {
+                let result = try await runner.run(step[0], Array(step.dropFirst()), timeout: .seconds(600))
+                guard result.status == 0 else {
+                    let output = result.stderr.isEmpty ? String(decoding: result.stdout, as: UTF8.self) : result.stderr
+                    return "\(step.joined(separator: " ")) failed: "
+                        + output.split(separator: "\n").suffix(3).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            } catch {
+                return "\(step.joined(separator: " ")) failed: \(error.localizedDescription)"
+            }
+        }
+        return nil
+    }
+
     /// This Mac's architecture as Python's `platform.machine()` prints it (arm64, x86_64).
     public static var machine: String {
         var system = utsname()
@@ -73,12 +118,13 @@ public enum CodeGraph {
     }
 
     /// The Python to run graphify with: the configured one when it is executable, else the first
-    /// usual venv under `home` that is. Nil: nothing builds, and Settings says so.
+    /// usual venv under `home` that is: a configured Python that went away is replaced by the venv
+    /// the builder installs itself. Nil: nothing builds until that install finishes.
     public static func python(configured: String?, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
         let files = FileManager.default
         if let configured {
             let path = (configured as NSString).expandingTildeInPath
-            return files.isExecutableFile(atPath: path) ? path : nil
+            if files.isExecutableFile(atPath: path) { return path }
         }
         return pythonCandidates.map { home.appendingPathComponent($0).path }.first(where: files.isExecutableFile)
     }

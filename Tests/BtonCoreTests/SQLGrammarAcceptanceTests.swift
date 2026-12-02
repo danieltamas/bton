@@ -5,7 +5,7 @@ import Testing
 @Suite(ProcessBound())
 struct SQLGrammarAcceptanceTests {
     @Test func installPackageIncludesSQLGrammarAndProbeImportsIt() {
-        #expect(CodeGraph.installPackage == "graphifyy[sql]")
+        #expect(CodeGraph.installPackage == "graphifyy[sql]==0.9.125")
         #expect(CodeGraph.sqlGrammarProbe == "import tree_sitter_sql")
     }
 
@@ -18,7 +18,7 @@ struct SQLGrammarAcceptanceTests {
         try "#!/bin/sh\nexit 0\n".write(to: uv, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: uv.path)
         #expect(CodeGraph.sqlGrammarInstallStep(python: python, home: home) == [
-            uv.path, "pip", "install", "--python", python, "graphifyy[sql]",
+            uv.path, "pip", "install", "--python", python, "graphifyy[sql]==0.9.125",
         ])
     }
 
@@ -31,9 +31,9 @@ struct SQLGrammarAcceptanceTests {
             .filter { FileManager.default.isExecutableFile(atPath: $0) }
         // A system uv is outside the fixture's control, so only require pip when none exists.
         if systemUV.isEmpty {
-            #expect(step == [python, "-m", "pip", "install", "graphifyy[sql]"])
+            #expect(step == [python, "-m", "pip", "install", "graphifyy[sql]==0.9.125"])
         } else {
-            #expect(step.last == "graphifyy[sql]")
+            #expect(step.last == "graphifyy[sql]==0.9.125")
             #expect(systemUV.contains(try #require(step.first)))
         }
     }
@@ -72,7 +72,7 @@ struct SQLGrammarAcceptanceTests {
             $0.hasPrefix("graph \(f.repo.slug): graphify at \(f.python) has no SQL grammar")
         }
         #expect(warnings.count == 1)
-        #expect(try #require(warnings.first).contains("graphifyy[sql]"))
+        #expect(try #require(warnings.first).contains("graphifyy[sql]==0.9.125"))
         #expect(CodeGraph.isBuilt(f.store))
         #expect(try f.pythonRuns() == 1)
     }
