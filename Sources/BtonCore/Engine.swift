@@ -125,6 +125,8 @@ public actor Engine {
     /// A sent turn starts while a sync runs (`composeTick` beside `tick`): the two never start
     /// jobs at once, so slots and leases are counted by one of them at a time.
     private var starting = false
+    /// A full tick is between its first read and its start: a quick tick leaves its holds alone.
+    private var syncing = false
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
     /// When each merged PR's leftover worktrees were last looked at: a tree someone was still in
     /// is tried again an hour later.
@@ -289,6 +291,8 @@ public actor Engine {
         deferred = [:]
         heldThisTick = []
         timing = SyncTiming()
+        syncing = true
+        defer { syncing = false }
         // Only a slow sync is logged: a sync holds the next one, and the log keeps a megabyte.
         defer { if dispatching, timing.total >= SyncTiming.slow { log(timing.line("sync")) } }
         do {
@@ -605,8 +609,9 @@ public actor Engine {
                 if let hold = await environmentHold(of: read.repo) {
                     snapshot.outages[slug] = hold
                     await holdPending(read.repo, hold: hold, me: read.viewer, pending: &pending, from: first)
-                } else if let lifted = snapshot.outages.removeValue(forKey: slug) {
-                    // The service answers again: the repo's picks no longer wait on it.
+                } else if !syncing, let lifted = snapshot.outages.removeValue(forKey: slug) {
+                    // The service answers again: the repo's picks no longer wait on it. Beside a
+                    // running sync its holds are that sync's planning, settled by its own start.
                     let prefix = slug + "#"
                     deferred = deferred.filter { !($0.key.hasPrefix(prefix) && $0.value == lifted) }
                 }

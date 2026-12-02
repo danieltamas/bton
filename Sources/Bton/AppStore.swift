@@ -590,7 +590,11 @@ final class AppStore {
             // can take minutes, and the turn waited for all of it (45 s on kazu, 2026-12-02).
             if quick, let engine, let turn = await engine.composeTick() {
                 EngineLog.sink(home: home)("turn: started beside the running sync")
-                apply(turn)
+                // Only the jobs and the line: its lists are the last read's, and the running sync
+                // may have shown newer ones while the turn started.
+                jobs = turn.jobs.reversed()
+                next = turn.next
+                waiting = turn.waiting
                 return
             }
             // Full wins: a sync covers a turn sent meanwhile; a quick refresh covers nothing else.

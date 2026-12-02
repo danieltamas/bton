@@ -87,6 +87,11 @@ extension Engine {
                         state.facts = fresh
                         state.allFactsAt = .now
                     } else {
+                        // A number asked and not answered is gone (deleted, transferred): its old facts go too.
+                        for number in numbers {
+                            state.facts.issues[number] = nil
+                            state.facts.pullRequests[number] = nil
+                        }
                         state.facts.merge(fresh)
                     }
                     timing.add("\(repo.slug.split(separator: "/").last ?? "") facts", Date.now.timeIntervalSince(factsStarted))
