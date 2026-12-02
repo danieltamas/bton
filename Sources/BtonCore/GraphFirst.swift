@@ -20,16 +20,20 @@ public enum GraphFirst {
         """
 
     /// The hook's stdin (Claude Code's PreToolUse JSON) to a verdict.
-    public static func verdict(hookInput: Data) -> Verdict {
+    public static func verdict(hookInput: Data, home: BtonHome = BtonHome()) -> Verdict {
         guard let input = (try? JSONSerialization.jsonObject(with: hookInput)) as? [String: Any],
               let tool = input["tool_name"] as? String, let cwd = input["cwd"] as? String,
               let transcript = input["transcript_path"] as? String else { return .allow }
         guard searchesTree(tool: tool, input: input["tool_input"] as? [String: Any] ?? [:]),
               hasGraph(above: cwd) else { return .allow }
         // A transcript that cannot be read lets the search through.
+        // Bton asked the graph for this session before it started (`GraphSearch.preRun`): its own
+        // file in the job store says so, never text in the transcript, which carries issue bodies.
+        if let session = (input["session_id"] as? String).flatMap(UUID.init(uuidString:)),
+           let store = try? JobStore(home: home), FileManager.default.fileExists(atPath: store.graphAskedURL(session).path) {
+            return .allow
+        }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: transcript)) else { return .allow }
-        // Bton's own answer in the prompt (`GraphSearch.preRun`) is the session's graph query.
-        if data.range(of: Data("<\(GraphSearch.marker)>".utf8)) != nil { return .allow }
         let asked = SessionTranscript.entries(in: data, limit: .max).contains { entry in
             switch entry.kind {
             case .tool(name: "Bash"): return asksGraph(entry.text)

@@ -432,6 +432,7 @@ actor Dispatcher {
             // first, and the answer counts as its graph query for the graph-first gate.
             if graphLine != nil, let question = candidate.graphQuestion, let answer = await GraphSearch.preRun(question, in: worktree) {
                 prompt += "\n\n" + answer
+                FileManager.default.createFile(atPath: jobs.graphAskedURL(job.id).path, contents: nil)
                 jobs.note(job.id, "graph asked before the agent")
             }
             try Task.checkCancellation()

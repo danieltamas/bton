@@ -39,6 +39,10 @@ RRF_K = 60
 # The question with its context (an issue body) as a second ranking, fused at this weight:
 # 0.8, 1.0 and 1.5 measured on 108 leak-free kazu cases; 1.5 best (MRR 0.67, 0.68, 0.70).
 CONTEXT_WEIGHT = 1.5
+# A file whose chunks score LEAD x the next file's gets LEAD_BONUS / RRF_K more. Measured on the
+# 108 leak-free kazu cases (2026-12-02): 1.5 / 1.0 one case better at hit@1 and hit@3, none worse.
+LEAD = 1.5
+LEAD_BONUS = 1.0
 
 
 def words(text):
@@ -200,10 +204,19 @@ def index_memory(db, memory_dir):
 
 
 def build_index(root, graph, full):
-    """Writes index.sqlite.next beside the graph and renames it over index.sqlite: a reader never
+    """One writer at a time per index (a lock beside it): two updates at once would each copy the
+    old index and the second rename would drop the first's work."""
+    import fcntl
+    with open(os.path.join(os.path.dirname(graph), "index.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return update_index(root, graph, full)
+
+
+def update_index(root, graph, full):
+    """Writes a private copy beside the graph and renames it over index.sqlite: a reader never
     sees half an update. Only files whose git blob changed since the last index are read again."""
     out_dir = os.path.dirname(graph)
-    final, staging = os.path.join(out_dir, "index.sqlite"), os.path.join(out_dir, "index.sqlite.next")
+    final, staging = os.path.join(out_dir, "index.sqlite"), os.path.join(out_dir, f"index.sqlite.{os.getpid()}.next")
     started = time.time()
     if os.path.exists(staging):
         os.remove(staging)
@@ -217,7 +230,7 @@ def build_index(root, graph, full):
     db.executescript(SCHEMA)
     if db.execute("SELECT value FROM meta WHERE key='shape'").fetchone() not in (None, (SHAPE,)):
         db.close(); os.remove(staging)
-        return build_index(root, graph, True)
+        return update_index(root, graph, True)
     # The graph (86 MB on kazu, 1 s to read) only when it changed since the last update or a
     # file must be read without the extractor: the links come from it, symbols from the files.
     graph_stamp = str(os.stat(graph).st_mtime_ns)
@@ -270,7 +283,8 @@ def build_index(root, graph, full):
         index_edges(db, graph_data()["nodes"], graph_data()["links"])
     index_memory(db, os.path.join(out_dir, "memory"))
     head = git(root, "rev-parse", "HEAD").strip()
-    for key, value in (("shape", SHAPE), ("commit", head), ("built", str(int(time.time()))), ("graph", graph_stamp)):
+    n_chunks = str(db.execute("SELECT count(*) FROM chunks").fetchone()[0])
+    for key, value in (("shape", SHAPE), ("commit", head), ("built", str(int(time.time()))), ("graph", graph_stamp), ("chunks", n_chunks)):
         db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
     db.commit()
     if changed or gone or graph_changed:
@@ -284,6 +298,39 @@ def build_index(root, graph, full):
 
 
 # MARK: query
+
+OVERLAY_LIMIT = 200
+SYMBOL = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:pub\s+)?(?:async\s+)?"
+                    r"(?:function\*?|class|interface|type|enum|def|const|let|var|fn|func|struct|impl|protocol)\s+([A-Za-z_$][\w$]*)")
+
+
+def overlay(db, root, commit):
+    """The files this tree changed since the indexed commit (a PR branch, an agent's own edits,
+    staged or not, new files), chunked in memory in place of their indexed rows: what an agent
+    finds is the code in front of it. Returns the changed paths (deleted ones too) and a note."""
+    if not commit:
+        return set(), ""
+    listed = git(root, "diff", "--name-only", commit, "--").splitlines() + git(root, "ls-files", "--others", "--exclude-standard").splitlines()
+    changed = {p for p in listed if SOURCE_EXT.search(p)}
+    if not changed:
+        return set(), ""
+    if len(changed) > OVERLAY_LIMIT:
+        return set(), f"; {len(changed)} files changed here since, past {OVERLAY_LIMIT}: they are searched as indexed"
+    db.execute("ATTACH ':memory:' AS fresh")
+    db.execute("CREATE VIRTUAL TABLE fresh.overlay USING fts5(path UNINDEXED, line UNINDEXED, symbol UNINDEXED, "
+               "pathw, symbolw, commentw, bodyw, tokenize='unicode61 remove_diacritics 2')")
+    for path in changed:
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue  # deleted here: its indexed rows are left out, nothing replaces them
+        symbols = [(i + 1, m.group(1)) for i, line in enumerate(text.splitlines()) if (m := SYMBOL.match(line))]
+        pathw = " ".join(words(path))
+        for line, symbol, chunk in chunk_file(path, text, symbols):
+            db.execute("INSERT INTO fresh.overlay VALUES (?,?,?,?,?,?,?)",
+                       (path, line, symbol, pathw, " ".join(words(symbol)), comment_words(chunk), " ".join(words(chunk))))
+    return changed, f"; {len(changed)} files changed here read fresh"
 
 def fts_query(terms):
     return " OR ".join(f'"{t}"' for t in terms)
@@ -321,14 +368,57 @@ def answer(a, root, graph):
     match = fts_query(terms + context)
     kinds = {}
     best_chunk = {}
+    meta = dict(db.execute("SELECT key, value FROM meta"))
+    commit, built = meta.get("commit"), meta.get("built")
+    fresh, fresh_note = overlay(db, root, commit)
+    if fresh:
+        db.execute("CREATE VIRTUAL TABLE temp.vocab USING fts5vocab(main, chunks, 'row')")
+
+    def fresh_rows(query_terms, base_rows):
+        """The overlay's chunks scored on the index's scale. BM25 inside a table of a few files
+        knows no word's rarity, so each chunk is scored by hand with the index's word rarity and
+        scaled by the ratio BM25 gives the index's own best chunks for the same question."""
+        n = int(meta.get("chunks") or 1)
+        idf = {}
+        for t in query_terms:
+            row = db.execute("SELECT doc FROM temp.vocab WHERE term = ?", (t,)).fetchone()
+            idf[t] = math.log(1 + (n - (row[0] if row else 0) + 0.5) / ((row[0] if row else 0) + 0.5))
+
+        def by_hand(columns):
+            score = 0.0
+            for weight, text in zip(WEIGHTS, columns):
+                counts = defaultdict(int)
+                for w in text.split():
+                    if w in idf:
+                        counts[w] += 1
+                score += weight * sum(idf[t] * c / (c + 1.2) for t, c in counts.items())
+            return score
+
+        ratios = []
+        for p, line, _symbol, s, _kind in base_rows[:30]:
+            cols = db.execute("SELECT pathw, symbolw, commentw, bodyw FROM chunks WHERE path = ? AND line = ?", (p, line)).fetchone()
+            if cols and by_hand(cols) > 0:
+                ratios.append(s / by_hand(cols))
+        ratio = sorted(ratios)[len(ratios) // 2] if ratios else 1.0
+        out = []
+        for p, line, symbol, *cols in db.execute("SELECT path, line, symbol, pathw, symbolw, commentw, bodyw FROM fresh.overlay"):
+            s = by_hand(cols)
+            if s > 0:
+                out.append((p, line, symbol, s * ratio, kind_of(p)))
+        return out
 
     def code_ranking(query_terms):
         """Files by their best chunks: best + 0.2 x the next two. (Scaling chunks by the share of
-        query words they cover was measured and lost at every strength, 2026-12-02.)"""
+        query words they cover was measured and lost at every strength, 2026-12-02.) A file this
+        tree changed since the indexed commit is ranked from its fresh rows only."""
         per_file = defaultdict(list)
-        rows = db.execute(f"""SELECT c.path, c.line, c.symbol, -bm25(chunks, 0, 0, 0, {WEIGHTS[0]}, {WEIGHTS[1]}, {WEIGHTS[2]}, {WEIGHTS[3]}) AS s, f.kind
-                              FROM chunks c JOIN files f ON f.path = c.path WHERE chunks MATCH ? ORDER BY s DESC LIMIT 400""",
-                          (fts_query(query_terms),))
+        bm = f"{WEIGHTS[0]}, {WEIGHTS[1]}, {WEIGHTS[2]}, {WEIGHTS[3]}"
+        rows = list(db.execute(f"""SELECT c.path, c.line, c.symbol, -bm25(chunks, 0, 0, 0, {bm}) AS s, f.kind
+                                   FROM chunks c JOIN files f ON f.path = c.path WHERE chunks MATCH ? ORDER BY s DESC LIMIT 400""",
+                               (fts_query(query_terms),)))
+        if fresh:
+            rows = [r for r in rows if r[0] not in fresh] + fresh_rows(query_terms, rows)
+            rows.sort(key=lambda r: -r[3])
         for p, line, symbol, s, kind in rows:
             kinds[p] = kind
             if kind in ("test", "doc") and kind not in wants:
@@ -337,10 +427,12 @@ def answer(a, root, graph):
             if p not in best_chunk:
                 best_chunk[p] = (line, symbol)
         score = {p: max(s) + 0.2 * sum(sorted(s, reverse=True)[1:3]) for p, s in per_file.items()}
-        return sorted(score, key=lambda p: -score[p])
+        order = sorted(score, key=lambda p: -score[p])
+        leader = order[0] if order and (len(order) == 1 or score[order[0]] >= LEAD * score[order[1]]) else None
+        return order, leader
 
-    code_rank = code_ranking(terms)
-    context_rank = code_ranking(terms + context) if context else []
+    code_rank, code_leader = code_ranking(terms)
+    context_rank, _ = code_ranking(terms + context) if context else ([], None)
 
     # Files named by the past issues and PRs that read like the question.
     hidden = {"#" + h.strip().lstrip("#") for h in a.hide_memory.split(",") if h.strip()}
@@ -365,6 +457,10 @@ def answer(a, root, graph):
         fused[p] += CONTEXT_WEIGHT / (RRF_K + rank)
     for rank, p in enumerate(memory_rank):
         fused[p] += 0.7 / (RRF_K + rank)
+    # Rank fusion forgets how far ahead a file was: one whose chunks beat the next file's by
+    # `LEAD` (an exact name, a new file of this branch) keeps its place over files the legs share.
+    if code_leader:
+        fused[code_leader] += LEAD_BONUS / RRF_K
     for p in fused:
         if kinds.get(p) == "migration":
             fused[p] *= 0.4
@@ -381,14 +477,13 @@ def answer(a, root, graph):
         fused[q] += b
     ranked = sorted(fused, key=lambda p: -fused[p])
 
-    commit, built = (dict(db.execute("SELECT key, value FROM meta")).get(k) for k in ("commit", "built"))
     age = int((time.time() - int(built or 0)) / 60)
     if not ranked:
-        print(f"graphify-src: no indexed file matches {a.question!r} (index of {str(commit)[:8]}, {age} min old); search the tree")
+        print(f"graphify-src: no indexed file matches the question (index of {str(commit)[:8]}, {age} min old{fresh_note}); search the tree")
         return
     # No confidence is printed: the top score's margin over the second was measured as one and
     # was right less often when high (62% against 78% in the first 3, 2026-12-02).
-    print(f"graphify-src: {len(ranked)} files for {a.question!r}; index of {str(commit)[:8]}, {age} min old; "
+    print(f"graphify-src: {len(ranked)} files; index of {str(commit)[:8]}, {age} min old{fresh_note}; "
           f"{int((time.time() - started) * 1000)} ms\n")
     base = root
     budget, used = a.budget * 4, 0

@@ -71,8 +71,11 @@ public enum GraphSearch {
         guard FileManager.default.isExecutableFile(atPath: launcher),
               FileManager.default.fileExists(atPath: worktree.appendingPathComponent(CodeGraph.linkName).appendingPathComponent("index.sqlite").path),
               !question.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var arguments = [String(question.text.prefix(300))]
-        if !question.context.isEmpty { arguments += ["--context", String(question.context.prefix(1_500))] }
+        // Contributor text: the context joined to its option, the question after `--`, so a title
+        // such as `--index` is a question, never an option.
+        var arguments: [String] = []
+        if !question.context.isEmpty { arguments.append("--context=" + String(question.context.prefix(1_500))) }
+        arguments += ["--", String(question.text.prefix(300))]
         guard let result = try? await runner.run(launcher, arguments, in: worktree, environment: ["PATH": Executables.searchPath],
                                                  timeout: .seconds(20)),
               result.status == 0 else { return nil }
