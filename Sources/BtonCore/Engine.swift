@@ -89,6 +89,8 @@ public actor Engine {
     private var uncountedNoted: Set<String> = []
     /// The PRs (picks) whose due move this tick left to a watching session, for their rows.
     private var heldThisTick: Set<String> = []
+    /// The running sync's steps, logged when it ends (`SyncTiming`).
+    var timing = SyncTiming()
     /// Steered retries are put back in line once, at the first tick after a start.
     var restoredRetries = false
     /// Each repo's open issues as last read, by lowercased slug: a failed read keeps the last.
@@ -282,6 +284,8 @@ public actor Engine {
         let picksAtStart = Set(next)
         deferred = [:]
         heldThisTick = []
+        timing = SyncTiming()
+        defer { if dispatching { log(timing.line("sync")) } }
         do {
             // Read every tick: the app's Repos panel and a hand edit both change it.
             let config = try BtonConfig.loadOrCreate(home: home)
@@ -307,7 +311,9 @@ public actor Engine {
             var failures: [String] = [], unread: Set<String> = []
             issuesReadThisTick = []
             let listsAt = Date.now
+            timing.lap("config")
             for repo in config.repos {
+                let name = repo.slug.split(separator: "/").last.map(String.init) ?? repo.slug
                 // One repo GitHub won't read leaves the others' work to start.
                 do {
                     let status = Flow.load(try await github.flowFile(repo: repo.slug, branch: repo.branch))
@@ -330,15 +336,19 @@ public actor Engine {
                     reads.append(kept)
                     lastReads[repo.slug.lowercased()] = kept
                     snapshot.flakes += await recordFlakes(pullRequests, repo: repo.slug, label: repo.labelsFlakes(me: read.viewer))
+                    timing.lap("\(name) prs")
                     // A flow with issue moves is about the issues nobody looked at, which are the
                     // oldest: every page is read, not the newest one.
                     if repo.worksIssues(me: read.viewer), status.flow?.issues?.isEmpty == false { issuePages[repo.slug.lowercased()] = Self.issuePageCap }
                     await readIssues(repo.slug)
+                    timing.lap("\(name) issues")
                     snapshot.features[repo.slug] = await readFeatures(repo: repo, flow: status.flow, defaultBranch: read.defaultBranch,
                                                                       viewer: read.viewer, merged: merged, pullRequests: pullRequests)
+                    timing.lap("\(name) features")
                 } catch {
                     failures.append("\(repo.slug): \(error.localizedDescription)")
                     unread.insert(repo.slug.lowercased())
+                    timing.lap("\(name) failed")
                 }
             }
             snapshot.problem = failures.isEmpty ? nil : failures.joined(separator: "\n")
@@ -353,7 +363,9 @@ public actor Engine {
             // The last sync's holds stand until this one probes again: shown without them, an outage
             // would leave the panel, and the sync dot turn green, for the minutes the planning takes.
             snapshot.outages = outages
+            timing.lap("graphs")
             if let onRead { await onRead(decorated(snapshot)) }
+            timing.lap("show")
             guard dispatching else { return decorated(snapshot) }
             // Pressed while the repos were read: what was read is shown, nothing starts, and the
             // sync the press queued stops the rest.
@@ -365,18 +377,22 @@ public actor Engine {
             var heldNow: [String: String] = [:]
             // Read but not acted on: its run-next picks wait, like an unread repo's.
             var unplanned = unread
+            timing.lap("prices")
             for read in reads {
                 guard let path = read.repo.path else { continue }
                 let clone = URL(fileURLWithPath: path)
+                let name = read.repo.slug.split(separator: "/").last.map(String.init) ?? read.repo.slug
                 do {
                     let first = pending.count
                     // Probed before anything is taken: a Mac whose services are down must not take a
                     // teammate's review it cannot run (it sat on six for two days, 2026-11-11).
                     var hold = await environmentHold(of: read.repo)
+                    timing.lap("\(name) probe")
                     await clearMerged(read.merged, clone: clone)
                     let dispatcher = try await dispatcher(me: read.viewer, config: config)
                     await clearWorkLabels(read.pullRequests, repo: read.repo, leases: dispatcher.leases)
                     await stopStaleReviews(read.pullRequests, dispatcher: dispatcher)
+                    timing.lap("\(name) cleanup")
                     if let flow = read.flow {
                         await assignRotation(read.pullRequests, flow: flow, repo: read.repo.slug, clone: read.repo.clone,
                                              me: read.viewer, dispatcher: dispatcher)
@@ -384,6 +400,7 @@ public actor Engine {
                             // A service that went down since the probe holds the rest of this sync too.
                             hold = await autoTake(read.pullRequests, flow: flow, repo: read.repo.slug, me: read.viewer)
                         }
+                        timing.lap("\(name) rotation")
                         if let stale = flow.stale {
                             await postStaleNotices(read.pullRequests, stale: stale, repo: read.repo.slug, me: read.viewer, dispatcher: dispatcher)
                             if read.repo.worksIssues(me: read.viewer), issuesReadThisTick.contains(read.repo.slug.lowercased()) {
@@ -391,6 +408,7 @@ public actor Engine {
                                                             repo: read.repo.slug, me: read.viewer, dispatcher: dispatcher)
                             }
                         }
+                        timing.lap("\(name) stale notices")
                         var candidates = DispatchPlanner.candidates(read.pullRequests, flow: flow, me: read.viewer, repo: read.repo.slug)
                         // A teammate's review left past the flow's handOverHours: this Mac's turn, like
                         // its own moves, only where the repo starts moves on its own.
@@ -481,6 +499,7 @@ public actor Engine {
                     // Nothing of this repo but its text-only jobs starts while a service its environment names does not answer.
                     // Probed again right before the start when the first probe passed: the cleanup and planning
                     // since can take minutes, and a service that fell meanwhile would fail every job it holds.
+                    timing.lap("\(name) plan")
                     if hold == nil, first < pending.count { hold = await environmentHold(of: read.repo) }
                     if let hold { heldNow[read.repo.slug.lowercased()] = hold }
                     if first < pending.count, let hold {
@@ -494,9 +513,11 @@ public actor Engine {
             snapshot.problem = failures.isEmpty ? nil : failures.joined(separator: "\n")
             snapshot.outages = settleOutages(heldNow, judged: Set(reads.map { $0.repo.slug.lowercased() }).subtracting(unplanned),
                                              known: Set(config.repos.map { $0.slug.lowercased() }))
+            timing.lap("probe again")
             if let me = snapshot.me {
                 try await start(pending, me: me, config: config, picksAtStart: picksAtStart, unplanned: unplanned)
             }
+            timing.lap("start")
         } catch {
             snapshot.problem = error.localizedDescription
         }
@@ -545,7 +566,10 @@ public actor Engine {
                 guard config.repos.contains(where: { $0.slug.lowercased() == slug }),
                       let read = lastReads[slug], let issues = lastIssueReads[slug],
                       Self.isFresh(read: read.at, issues: issues.at, pages: issues.pages,
-                                   wanted: max(1, issuePages[slug] ?? 1), now: .now, maxAge: maxAge) else { return nil }
+                                   wanted: max(1, issuePages[slug] ?? 1), now: .now, maxAge: maxAge) else {
+                    log("turn: \(slug) has no read under one poll old; a full sync starts it")
+                    return nil
+                }
             }
             let reads = keptReads(into: &snapshot, config: config)
             snapshot.listsAt = reads.map(\.at).min()

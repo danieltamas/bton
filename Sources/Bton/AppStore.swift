@@ -20,6 +20,8 @@ final class AppStore {
     /// A refresh asked for while one runs: true when a quick one will do (a turn was sent), false
     /// when it must be a full sync, nil when none waits.
     private var refreshAgain: Bool?
+    /// When a sent turn found a sync running: how long it waited goes to the log.
+    private var turnWaitingSince: Date?
     /// Run-next picks waiting for their repo, `owner/name#item` with the repo lowercased.
     private(set) var next: [String] = []
     /// Why a pick has not started at the last sync, by pick.
@@ -586,10 +588,15 @@ final class AppStore {
         guard !isRefreshing else {
             // Full wins: a sync covers a turn sent meanwhile; a quick refresh covers nothing else.
             refreshAgain = (refreshAgain ?? true) && quick
+            if quick, turnWaitingSince == nil { turnWaitingSince = .now }
             return
         }
         var quick = quick
         while true {
+            if let since = turnWaitingSince {
+                EngineLog.sink(home: home)("turn: waited \(Int(Date.now.timeIntervalSince(since)))s for the running sync to end")
+                turnWaitingSince = nil
+            }
             refreshAgain = nil
             await tick(quick: quick)
             guard let again = refreshAgain else { break }

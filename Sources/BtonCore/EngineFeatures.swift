@@ -69,13 +69,17 @@ extension Engine {
             if let registry = status.registry {
                 let hash = data?.hashValue ?? 0
                 if Self.factsDue(state, hash: hash, merged: merged, issues: openIssues[key] ?? [], now: .now) {
+                    let factsStarted = Date.now
                     state.facts = try await github.featureFacts(repo: repo.slug, numbers: registry.linkedNumbers)
+                    timing.add("\(repo.slug.split(separator: "/").last ?? "") facts", Date.now.timeIntervalSince(factsStarted))
                     state.factsAt = .now
                     state.registryHash = hash
                 }
                 let commits = state.facts.pullRequests.values.compactMap(\.mergeCommit)
                 var git = FeatureGit()
                 if let path = repo.path {
+                    let gitStarted = Date.now
+                    defer { timing.add("\(repo.slug.split(separator: "/").last ?? "") release dates", Date.now.timeIntervalSince(gitStarted)) }
                     git = await FeatureGit.read(clone: URL(fileURLWithPath: path, isDirectory: true), base: base, to: to,
                                                 from: flow?.release?.from, commits: commits)
                     // A clone that could not be read would turn every live feature into an idea.
