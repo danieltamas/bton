@@ -43,6 +43,7 @@ CONTEXT_WEIGHT = 1.5
 # 108 leak-free kazu cases (2026-12-02): 1.5 / 1.0 one case better at hit@1 and hit@3, none worse.
 LEAD = 1.5
 LEAD_BONUS = 1.0
+EDGE_WEIGHT = 0.1
 
 
 def words(text):
@@ -528,6 +529,8 @@ def answer(a, root, graph):
             fused[p] *= 0.4
 
     # A file linked to the top files gets a share of their score, less the more linked it is.
+    # Leak-free on kazu (2026-12-02, 108 cases): 0.3 lost hit@1 (58% against 62% without links),
+    # 0.1 gained it (65%, MRR 0.72 against 0.70); tuned on those cases, three values tried.
     for p in gone_here:  # deleted in this tree: no ranking may bring it back (the memory names old paths)
         fused.pop(p, None)
     top = sorted(fused, key=lambda p: -fused[p])[:10]
@@ -536,7 +539,7 @@ def answer(a, root, graph):
         for (q,) in db.execute("SELECT dst FROM edges WHERE src = ? UNION SELECT src FROM edges WHERE dst = ?", (p, p)):
             if q in fused and q != p:
                 degree = db.execute("SELECT count(*) FROM edges WHERE src = ? OR dst = ?", (q, q)).fetchone()[0] or 1
-                boost[q] += 0.3 * fused[p] / math.sqrt(degree)
+                boost[q] += EDGE_WEIGHT * fused[p] / math.sqrt(degree)
     for q, b in boost.items():
         fused[q] += b
     ranked = sorted(fused, key=lambda p: -fused[p])
