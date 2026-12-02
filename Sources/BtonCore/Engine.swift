@@ -122,6 +122,10 @@ public actor Engine {
     /// The asks the owner pressed Draft reply on, until their job starts or the ask is gone.
     var draftRequests: [IssueAsk] = []
     var composeRequests: [NewIssues.Request] = []
+    /// A sent turn starts while a sync runs (`composeTick` beside `tick`): the two never start
+    /// jobs at once, so slots and leases are counted by one of them at a time.
+    private var starting = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
     /// When each merged PR's leftover worktrees were last looked at: a tree someone was still in
     /// is tried again an hour later.
     private var cleaned: [String: Date] = [:]
@@ -285,7 +289,8 @@ public actor Engine {
         deferred = [:]
         heldThisTick = []
         timing = SyncTiming()
-        defer { if dispatching { log(timing.line("sync")) } }
+        // Only a slow sync is logged: a sync holds the next one, and the log keeps a megabyte.
+        defer { if dispatching, timing.total >= SyncTiming.slow { log(timing.line("sync")) } }
         do {
             // Read every tick: the app's Repos panel and a hand edit both change it.
             let config = try BtonConfig.loadOrCreate(home: home)
@@ -430,6 +435,7 @@ public actor Engine {
                         candidates.removeAll { heldBySession($0, me: read.viewer) }
                         // A held repo starts nothing: its red heads are asked once it can run their move.
                         if hold == nil { candidates = await rerunningRedChecks(candidates, flow: flow, agents: config.agents, readAt: read.checksAsOf) }
+                        timing.lap("\(name) red checks")
                         pending += candidates.map { ($0, clone, flow) }
                         // The Mac that works the repo's issues also takes the next ready one, once its PRs have
                         // their turn; any other Mac only resumes what it holds or what the owner pressed.
@@ -448,9 +454,11 @@ public actor Engine {
                         // The issues run on the Mac that works them (the repo owner's unless the card
                         // says otherwise): the asks of me, after the PRs and the intake, then the moves.
                         if read.repo.worksIssues(me: read.viewer) {
+                            timing.lap("\(name) intake")
                             pending += decideCandidates(repo: read.repo.slug, flow: flow, defaultBranch: read.repo.branch ?? read.defaultBranch,
                                                         me: read.viewer, agents: config.agents).map { ($0, clone, flow) }
                             // The issues' own moves, last: the triager sorts what nobody is building.
+                            timing.lap("\(name) decide asks")
                             pending += await issueMoveCandidates(repo: read.repo.slug, flow: flow, pullRequests: read.pullRequests,
                                                                  me: read.viewer, agents: config.agents).map { ($0, clone, flow) }
                         }
@@ -471,9 +479,12 @@ public actor Engine {
                             .map { ($0, clone, nil) }
                     }
                     // The registry job needs no flow either: nightly, or pressed on the repo's page.
+                    timing.lap("\(name) issue moves")
                     if let registry = await featureJob(read, config: config, leases: dispatcher.leases) { pending.append((registry, clone, read.flow)) }
+                    timing.lap("\(name) registry job")
                     // The release: opened here when due, merged through a job once its PR is open.
                     if let release = await planRelease(read) { pending.append((release, clone, read.flow)) }
+                    timing.lap("\(name) release")
                     // One supervisor at a time: the first repo with a flagged job takes this tick's.
                     if !pending.contains(where: { $0.candidate.key.move == Supervision.move }),
                        let supervise = Supervision.candidate(settings: config.supervisor, agents: config.agents, jobs: jobs.all(),
@@ -622,6 +633,11 @@ public actor Engine {
     /// last full sync and keep theirs.
     private func start(_ pending: [(candidate: DispatchCandidate, clone: URL, flow: Flow?)], me: String, config: BtonConfig,
                        picksAtStart: Set<String>, unplanned: Set<String>, judgedOnly: Bool = false) async throws {
+        if starting { await withCheckedContinuation { startWaiters.append($0) } } else { starting = true }
+        defer { if startWaiters.isEmpty { starting = false } else { startWaiters.removeFirst().resume() } }
+        // A turn planned by a sync that a quick tick started meanwhile has no request left: not twice.
+        let turnsAsked = Set(composeRequests.map(\.key))
+        let pending = pending.filter { $0.candidate.key.move != NewIssues.move || turnsAsked.contains($0.candidate.key) }
         // A move already run on its head can't start, so a pick waiting on it would wait forever.
         let seen = Set(jobs.all().filter { $0.retry != true }.map(\.key))
         let runnable = Set(pending.filter { $0.candidate.pr == nil || !seen.contains($0.candidate.key) }

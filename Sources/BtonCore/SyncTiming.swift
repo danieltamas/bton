@@ -3,9 +3,14 @@ import Foundation
 /// Where a sync's time went, step by step, said in one log line when the sync ends: a sync that
 /// takes minutes holds every sent New issue turn until it ends, so its slow step must be visible.
 struct SyncTiming {
+    /// A sync this long or longer is logged.
+    static let slow: TimeInterval = 20
+
     private var steps: [(name: String, seconds: TimeInterval)] = []
     private let started = Date.now
     private var mark = Date.now
+
+    var total: TimeInterval { Date.now.timeIntervalSince(started) }
 
     /// The time since the last mark goes to `step`; a step named twice adds up.
     mutating func lap(_ step: String) {

@@ -586,6 +586,13 @@ final class AppStore {
     /// quick after a quick one, full when either was full.
     func refresh(quick: Bool = false) async {
         guard !isRefreshing else {
+            // A turn sent while a sync runs starts now from the last read when it is fresh: a sync
+            // can take minutes, and the turn waited for all of it (45 s on kazu, 2026-12-02).
+            if quick, let engine, let turn = await engine.composeTick() {
+                EngineLog.sink(home: home)("turn: started beside the running sync")
+                apply(turn)
+                return
+            }
             // Full wins: a sync covers a turn sent meanwhile; a quick refresh covers nothing else.
             refreshAgain = (refreshAgain ?? true) && quick
             if quick, turnWaitingSince == nil { turnWaitingSince = .now }
