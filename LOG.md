@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.45.0 (2026-12-02)
 
 **The agents ask the code graph before they search.** The graph line in an agent's instructions was advice, and most agents passed it by: from 2026-11-25 to 12-02 decide jobs asked the graph in 78 of 100 jobs, review in 16 of 54, stage in 10 of 64, implement in 1 of 12, draft, compose and fix in none. Every agent job with a graph now starts with the graph's answer to its own task in its prompt: Bton asks it with the issue's or PR's title and text (a PR's changed paths too, a New issue turn's conversation) before the agent runs. Every agent that can ask the graph also has a hook, `bton graph-first`: in a checkout with a graph, a first Grep, Glob or grep/rg/find in Bash before any graph query is refused with a line telling it to run `graphify-src` first; Bton's own answer counts as that query, and anything the hook cannot read lets the call through. Settings > Code graphs shows, per move, how many agent jobs of the last 14 days asked the graph.
 
