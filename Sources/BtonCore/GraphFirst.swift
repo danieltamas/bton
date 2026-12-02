@@ -28,6 +28,8 @@ public enum GraphFirst {
               hasGraph(above: cwd) else { return .allow }
         // A transcript that cannot be read lets the search through.
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: transcript)) else { return .allow }
+        // Bton's own answer in the prompt (`GraphSearch.preRun`) is the session's graph query.
+        if data.range(of: Data("<\(GraphSearch.marker)>".utf8)) != nil { return .allow }
         let asked = SessionTranscript.entries(in: data, limit: .max).contains { entry in
             switch entry.kind {
             case .tool(name: "Bash"): return asksGraph(entry.text)

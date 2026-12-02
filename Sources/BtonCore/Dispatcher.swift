@@ -425,8 +425,14 @@ actor Dispatcher {
                 }
                 return await finishCommand(job, status: status, command: command, out: out)
             }
-            guard let agent = candidate.agent, let template = agents[agent], let prompt = candidate.prompt else {
+            guard let agent = candidate.agent, let template = agents[agent], var prompt = candidate.prompt else {
                 return await finish(job, status: .failed, detail: "no agent or prompt for \(candidate.move.name)")
+            }
+            // The graph asked for the agent before it starts: it begins at the files the graph ranks
+            // first, and the answer counts as its graph query for the graph-first gate.
+            if graphLine != nil, let question = candidate.graphQuestion, let answer = await GraphSearch.preRun(question, in: worktree) {
+                prompt += "\n\n" + answer
+                jobs.note(job.id, "graph asked before the agent")
             }
             try Task.checkCancellation()
             if let holder = await claimedByAnotherAgent(worktree) {

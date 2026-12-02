@@ -113,7 +113,9 @@ public enum Executables {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let inherited = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
         let extra = ["\(home)/.local/bin", "\(home)/.bun/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-        return (inherited + extra.filter { !inherited.contains($0) }).joined(separator: ":")
+        // Bton's own tools first (`GraphSearch`): an agent's `graphify-src` is its Bton's version.
+        let own = GraphSearch.binDirectory().path
+        return ([own] + (inherited + extra.filter { !inherited.contains($0) }).filter { $0 != own }).joined(separator: ":")
     }()
 
     /// The PATH for `program`, its own directory first: nvm's `codex` runs `#!/usr/bin/env node`,

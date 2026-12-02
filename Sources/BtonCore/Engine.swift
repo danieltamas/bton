@@ -674,6 +674,7 @@ public actor Engine {
                     continue
                 }
                 var candidate = Supervision.steered(chosen, jobs: jobs.all())
+                candidate.graphQuestion = graphQuestion(for: candidate)
                 candidate.pressed = pressedPicks.contains(Self.pick(repo: candidate.key.repo, item: candidate.key.item))
                 candidate.pressInherited = inheritedPresses.contains(Self.pick(repo: candidate.key.repo, item: candidate.key.item))
                 let environment = config.repos.first { $0.slug.lowercased() == candidate.key.repo.lowercased() }?.environment ?? [:]

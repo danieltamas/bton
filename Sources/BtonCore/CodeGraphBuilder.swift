@@ -150,6 +150,12 @@ public actor CodeGraphBuilder {
         // whether or not the graph is rebuilt, so a job's query lands on the current file.
         let memory = await refreshMemory(slug: slug, store: store, ghPath: ghPath, jobs: jobs, environment: environment,
                                          log: log, problem: memoryProblem)
+        // The search index follows every base move and memory change, file by file, before a
+        // rebuild is staged (the staged store copies it); the graph itself rebuilds at most every
+        // `baseRebuildInterval`. The launcher is checked here, where the graphify Python is known.
+        if let problem = GraphSearch.installLauncher(python: python) { log("graph \(slug): \(GraphSearch.program) not installed: \(problem)") }
+        let indexed = await GraphSearch.refreshIndex(tree: worktree, store: store, python: python, runner: runner)
+        if !indexed.contains(": 0 read, 0 gone") { log("graph \(slug): \(indexed)") }
         guard let reason = GraphMemory.rebuildReason(marker: CodeGraph.marker(in: store), built: CodeGraph.isBuilt(store),
                                                      tip: tip, memory: memory, now: .now) else { return }
         switch try CodeGraph.link(into: clone, store: store) {

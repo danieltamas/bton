@@ -59,6 +59,9 @@ public struct DispatchCandidate: Sendable {
     /// The job cannot do its work without the repo's code graph linked into its worktree: a link
     /// that fails fails the job, where any other job goes on without the graph.
     public var needsGraph = false
+    /// What Bton asks the code graph for the agent before it starts (`GraphSearch.preRun`): the
+    /// issue's or PR's title and text, or the New issue conversation. Set when the job starts.
+    public var graphQuestion: GraphSearch.Question?
     /// A supervise job's flagged job.
     public var supervises: UUID?
     /// A supervisor's note was added to the prompt.

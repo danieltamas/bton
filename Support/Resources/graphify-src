@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""graphify-src: from a question to the source files it is about, in one call.
+
+Reads graphify-out/index.sqlite, a word index built from the code graph and the tree:
+- every symbol as a chunk (its leading comment and body up to the next symbol, 80 lines at
+  most), every file's header, and the graph memory's issues and PRs;
+- words split the same way on both sides (camelCase, snake_case, light stemming), ranked by
+  SQLite FTS5 BM25 with path, symbol and comment weighted over body;
+- files ranked by their best chunks, fused (RRF) with the files that past issues and PRs reading
+  like the question name, re-ranked by their import and call links; source before tests and docs.
+
+  graphify-src "<question>"            the answer (build the index first)
+  graphify-src --index [--full]        build or update graphify-out/index.sqlite for this tree
+Options: --top N files with slices (3), --more N one-line files after them (5), --lines N slice
+length (30), --hide-memory "#12,#34" (benchmarks), --graph <graph.json>.
+
+Stdlib only: the reader starts in about 50 ms; numpy alone would cost 280.
+"""
+import argparse, hashlib, json, math, os, re, sqlite3, subprocess, sys, time
+from collections import defaultdict
+
+SHAPE = "3"
+STOP = set("""a an the and or but if then else of to in on at by for with from into onto about as is are was
+were be been being do does did done can could should would will shall may might must not no nor so than
+that this these those it its we you he she they them our your their there here what which who whom
+whose when where why how all any each every some such only own same other more most less least very just
+also too again once new old get gets got make makes made use uses used using via per vs etc
+fix fixes fixed add adds added remove removes removed update updates updated change changes changed
+issue issues pr prs bug bugs feature slice step instead without within across after before""".split())
+SOURCE_EXT = re.compile(r"\.(ts|tsx|js|jsx|mjs|cjs|py|rs|go|swift|kt|java|rb|php|cs|c|h|cpp|sql|sh|vue|svelte)$")
+TESTS = re.compile(r"(__tests__|/tests?/|\.test\.|\.spec\.|fixture|__mocks__)")
+DOCS = re.compile(r"(\.md$|^docs?/|/docs?/)")
+MIGRATION = re.compile(r"(^|/)migrations?/|\.sql$")
+PATH_IN_TEXT = re.compile(r"[\w./-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|swift|kt|java|rb|php|cs|sql|sh|vue|svelte)\b")
+COMMENT = re.compile(r"^\s*(//|/\*|\*|#|--|\"\"\"|''')")
+CHUNK_LINES = 80
+WEIGHTS = (4.0, 3.0, 2.0, 1.0)  # path, symbol, comment, body
+RRF_K = 60
+# The question with its context (an issue body) as a second ranking, fused at this weight:
+# 0.8, 1.0 and 1.5 measured on 108 leak-free kazu cases; 1.5 best (MRR 0.67, 0.68, 0.70).
+CONTEXT_WEIGHT = 1.5
+
+
+def words(text):
+    """Lowercase word tokens: camelCase and snake/kebab split, diacritics kept as letters, light stemming."""
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", text)
+    out = []
+    for w in re.findall(r"[^\W_]+", text.lower()):
+        if len(w) < 2 or w.isdigit():
+            continue
+        for suffix in ("ings", "ing", "ies", "es", "ed", "s"):
+            if len(w) > len(suffix) + 3 and w.endswith(suffix):
+                w = w[: -len(suffix)] + ("y" if suffix == "ies" else "")
+                break
+        out.append(w)
+    return out
+
+
+def find_root(start):
+    d = os.path.abspath(start)
+    while True:
+        if os.path.isdir(os.path.join(d, "graphify-out")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True).stdout
+
+
+# MARK: index
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, blob TEXT, kind TEXT);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(path UNINDEXED, line UNINDEXED, symbol UNINDEXED,
+    pathw, symbolw, commentw, bodyw, tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS edges(src TEXT, dst TEXT, kind TEXT);
+CREATE INDEX IF NOT EXISTS edges_src ON edges(src);
+CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory USING fts5(item UNINDEXED, title, bodyw, tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS memory_paths(item TEXT, path TEXT);
+CREATE TABLE IF NOT EXISTS memory_docs(item TEXT PRIMARY KEY, hash TEXT, title TEXT);
+"""
+
+
+def kind_of(path):
+    if TESTS.search(path):
+        return "test"
+    if DOCS.search(path):
+        return "doc"
+    if MIGRATION.search(path):
+        return "migration"
+    return "source"
+
+
+def symbol_starts(nodes):
+    """Per source file, its symbols' start lines and names from the graph."""
+    starts = defaultdict(list)
+    for n in nodes:
+        src = n.get("source_file")
+        if not src or n.get("file_type") != "code":
+            continue
+        m = re.search(r"\d+", str(n.get("source_location") or ""))
+        line = int(m.group()) if m else 1
+        label = n.get("label") or ""
+        if line <= 1 and label == os.path.basename(src):
+            continue  # the file node itself
+        starts[src].append((line, label))
+    return starts
+
+
+def chunk_file(path, text, symbols):
+    """The file's chunks: its header, then each symbol from its leading comment to the next symbol."""
+    lines = text.splitlines()
+    out = [(1, "", "\n".join(lines[:30]))]
+    marks = sorted({line for line, _ in symbols})
+    names = defaultdict(list)
+    for line, label in symbols:
+        names[line].append(label)
+    for i, start in enumerate(marks):
+        end = min(marks[i + 1] - 1 if i + 1 < len(marks) else len(lines), start + CHUNK_LINES - 1)
+        top = start - 1
+        while top - 1 >= 0 and top - 1 >= start - 12 and COMMENT.match(lines[top - 1] or ""):
+            top -= 1
+        comment = "\n".join(lines[top:start - 1])
+        body = "\n".join(lines[start - 1:end])
+        out.append((start, " ".join(names[start]), comment + "\n" + body))
+    return out
+
+
+def comment_words(text):
+    return " ".join(w for line in text.splitlines() if COMMENT.match(line) for w in words(line))
+
+
+def index_file(db, root, path, blob, symbols):
+    db.execute("DELETE FROM chunks WHERE path = ?", (path,))
+    db.execute("DELETE FROM files WHERE path = ?", (path,))
+    try:
+        with open(os.path.join(root, path), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return
+    db.execute("INSERT INTO files VALUES (?, ?, ?)", (path, blob, kind_of(path)))
+    pathw = " ".join(words(path))
+    for line, symbol, chunk in chunk_file(path, text, symbols):
+        db.execute("INSERT INTO chunks(path, line, symbol, pathw, symbolw, commentw, bodyw) VALUES (?,?,?,?,?,?,?)",
+                   (path, line, symbol, pathw, " ".join(words(symbol)), comment_words(chunk), " ".join(words(chunk))))
+
+
+def index_edges(db, nodes, links):
+    """File-level import and call links from the graph."""
+    db.execute("DELETE FROM edges")
+    file_of = {n["id"]: n.get("source_file") for n in nodes if n.get("source_file")}
+    seen = set()
+    for e in links:
+        kind = e.get("relation")
+        if kind not in ("imports", "imports_from", "calls", "dynamic_import", "references", "indirect_call"):
+            continue
+        a, b = file_of.get(e.get("source")), file_of.get(e.get("target"))
+        if a and b and a != b and (a, b, kind) not in seen:
+            seen.add((a, b, kind))
+            db.execute("INSERT INTO edges VALUES (?,?,?)", (a, b, "imports" if "import" in kind else "calls"))
+
+
+def index_memory(db, memory_dir):
+    """Issues and PRs of the graph's memory, by content hash: only new or changed docs are read again."""
+    known = {item: h for item, h in db.execute("SELECT item, hash FROM memory_docs")}
+    present = set()
+    for kind in ("issues", "prs"):
+        folder = os.path.join(memory_dir, kind)
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            if not name.endswith(".md"):
+                continue
+            item = f"#{name[:-3]}"
+            present.add(item)
+            with open(os.path.join(folder, name), "rb") as f:
+                raw = f.read()
+            h = hashlib.sha1(raw).hexdigest()
+            if known.get(item) == h:
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            title = text.splitlines()[0].lstrip("# ").strip() if text else item
+            db.execute("DELETE FROM memory WHERE item = ?", (item,))
+            db.execute("DELETE FROM memory_paths WHERE item = ?", (item,))
+            db.execute("INSERT OR REPLACE INTO memory_docs VALUES (?,?,?)", (item, h, title))
+            db.execute("INSERT INTO memory(item, title, bodyw) VALUES (?,?,?)", (item, " ".join(words(title)), " ".join(words(text))))
+            for path in set(p.lstrip("./") for p in PATH_IN_TEXT.findall(text)):
+                db.execute("INSERT INTO memory_paths VALUES (?,?)", (item, path))
+    for item in set(known) - present:
+        db.execute("DELETE FROM memory WHERE item = ?", (item,))
+        db.execute("DELETE FROM memory_paths WHERE item = ?", (item,))
+        db.execute("DELETE FROM memory_docs WHERE item = ?", (item,))
+
+
+def build_index(root, graph, full):
+    """Writes index.sqlite.next beside the graph and renames it over index.sqlite: a reader never
+    sees half an update. Only files whose git blob changed since the last index are read again."""
+    out_dir = os.path.dirname(graph)
+    final, staging = os.path.join(out_dir, "index.sqlite"), os.path.join(out_dir, "index.sqlite.next")
+    started = time.time()
+    if os.path.exists(staging):
+        os.remove(staging)
+    if os.path.exists(final) and not full:
+        src, dst = sqlite3.connect(final), sqlite3.connect(staging)
+        src.backup(dst)
+        src.close()
+        db = dst
+    else:
+        db = sqlite3.connect(staging)
+    db.executescript(SCHEMA)
+    if db.execute("SELECT value FROM meta WHERE key='shape'").fetchone() not in (None, (SHAPE,)):
+        db.close(); os.remove(staging)
+        return build_index(root, graph, True)
+    # The graph (86 MB on kazu, 1 s to read) only when it changed since the last update or a
+    # file must be read without the extractor: the links come from it, symbols from the files.
+    graph_stamp = str(os.stat(graph).st_mtime_ns)
+    graph_changed = db.execute("SELECT value FROM meta WHERE key='graph'").fetchone() != (graph_stamp,)
+    loaded = {}
+
+    def graph_data():
+        if not loaded:
+            with open(graph, encoding="utf-8") as f:
+                g = json.load(f)
+            loaded["nodes"], loaded["links"] = g.get("nodes", []), g.get("links", g.get("edges", []))
+            loaded["starts"] = symbol_starts(loaded["nodes"])
+        return loaded
+    # The tree's files and their blobs: one git call, no hashing here.
+    tracked = {}
+    for line in git(root, "ls-files", "-s").splitlines():
+        meta, _, path = line.partition("\t")
+        parts = meta.split()
+        if len(parts) >= 2 and SOURCE_EXT.search(path):
+            tracked[path] = parts[1]
+    known = {p: b for p, b in db.execute("SELECT path, blob FROM files")}
+    changed = [p for p, b in tracked.items() if known.get(p) != b]
+    gone = [p for p in known if p not in tracked]
+    for path in gone:
+        db.execute("DELETE FROM chunks WHERE path = ?", (path,))
+        db.execute("DELETE FROM files WHERE path = ?", (path,))
+    # A changed file's symbols come from the file itself (graphify's per-file extractor, 5-40 ms
+    # a file): the graph is rebuilt at most every 15 minutes, the index on every base move.
+    extractor = None
+    if changed:
+        try:
+            from pathlib import Path
+            from graphify.extract import _get_extractor as extractor
+        except ImportError:
+            pass
+    for path in changed:
+        symbols = None
+        if extractor:
+            try:
+                fn = extractor(Path(os.path.join(root, path)))
+                if fn:
+                    fresh = fn(Path(os.path.join(root, path)))
+                    symbols = symbol_starts([{**n, "source_file": path} for n in fresh.get("nodes", []) if n.get("source_file")])[path]
+            except Exception:
+                pass  # the graph's symbols, or the header alone: a file the extractor cannot read is still indexed
+        if symbols is None:
+            symbols = graph_data()["starts"].get(path, [])
+        index_file(db, root, path, tracked[path], symbols)
+    if graph_changed:
+        index_edges(db, graph_data()["nodes"], graph_data()["links"])
+    index_memory(db, os.path.join(out_dir, "memory"))
+    head = git(root, "rev-parse", "HEAD").strip()
+    for key, value in (("shape", SHAPE), ("commit", head), ("built", str(int(time.time()))), ("graph", graph_stamp)):
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+    db.commit()
+    if changed or gone or graph_changed:
+        db.execute("INSERT INTO chunks(chunks) VALUES ('optimize')")
+        db.execute("INSERT INTO memory(memory) VALUES ('optimize')")
+        db.commit()
+    db.close()
+    os.replace(staging, final)
+    print(f"graphify-src: index of {len(tracked)} files at {head[:8]}: {len(changed)} read, {len(gone)} gone, "
+          f"{time.time() - started:.1f}s")
+
+
+# MARK: query
+
+def fts_query(terms):
+    return " OR ".join(f'"{t}"' for t in terms)
+
+
+def answer(a, root, graph):
+    started = time.time()
+    path = os.path.join(os.path.dirname(graph), "index.sqlite")
+    # A tree that owns its graphify-out (not a link to a store Bton keeps) brings its index up to
+    # date first: only the files changed since the last update are read.
+    owned = os.path.isdir(os.path.join(root, "graphify-out")) and not os.path.islink(os.path.join(root, "graphify-out"))
+    if owned and a.graph is None and os.path.exists(graph):
+        stale = not os.path.exists(path)
+        if not stale:
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as check:
+                meta = dict(check.execute("SELECT key, value FROM meta"))
+            stale = meta.get("commit") != git(root, "rev-parse", "HEAD").strip() or meta.get("graph") != str(os.stat(graph).st_mtime_ns)
+        if stale:
+            sys.stdout, real = sys.stderr, sys.stdout
+            try:
+                build_index(root, graph, False)
+            finally:
+                sys.stdout = real
+    if not os.path.exists(path):
+        sys.exit("graphify-src: no index yet (graphify-src --index); search the tree")
+    db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    question = words(a.question)
+    terms = [t for t in dict.fromkeys(question) if t not in STOP] or list(dict.fromkeys(question))
+    if not terms:
+        sys.exit("graphify-src: the question has no searchable words")
+    wants = {"test"} if any(t in ("test", "spec", "fixture") for t in terms) else set()
+    if any(t in ("doc", "docs", "readme", "plan", "adr") for t in terms):
+        wants.add("doc")
+    context = [t for t in dict.fromkeys(words(a.context)) if t not in STOP and t not in terms] if a.context else []
+    match = fts_query(terms + context)
+    kinds = {}
+    best_chunk = {}
+
+    def code_ranking(query_terms):
+        """Files by their best chunks: best + 0.2 x the next two. (Scaling chunks by the share of
+        query words they cover was measured and lost at every strength, 2026-12-02.)"""
+        per_file = defaultdict(list)
+        rows = db.execute(f"""SELECT c.path, c.line, c.symbol, -bm25(chunks, 0, 0, 0, {WEIGHTS[0]}, {WEIGHTS[1]}, {WEIGHTS[2]}, {WEIGHTS[3]}) AS s, f.kind
+                              FROM chunks c JOIN files f ON f.path = c.path WHERE chunks MATCH ? ORDER BY s DESC LIMIT 400""",
+                          (fts_query(query_terms),))
+        for p, line, symbol, s, kind in rows:
+            kinds[p] = kind
+            if kind in ("test", "doc") and kind not in wants:
+                continue
+            per_file[p].append(s)
+            if p not in best_chunk:
+                best_chunk[p] = (line, symbol)
+        score = {p: max(s) + 0.2 * sum(sorted(s, reverse=True)[1:3]) for p, s in per_file.items()}
+        return sorted(score, key=lambda p: -score[p])
+
+    code_rank = code_ranking(terms)
+    context_rank = code_ranking(terms + context) if context else []
+
+    # Files named by the past issues and PRs that read like the question.
+    hidden = {"#" + h.strip().lstrip("#") for h in a.hide_memory.split(",") if h.strip()}
+    docs = [(item, -s) for item, s in db.execute("SELECT item, bm25(memory, 0, 2.0, 1.0) FROM memory WHERE memory MATCH ? ORDER BY bm25(memory, 0, 2.0, 1.0) LIMIT 20", (match,))
+            if item not in hidden][:8]
+    memory_score = defaultdict(float)
+    related = defaultdict(list)
+    for rank, (item, s) in enumerate(docs):
+        for (p,) in db.execute("SELECT path FROM memory_paths WHERE item = ?", (item,)):
+            k = kinds.get(p) or (db.execute("SELECT kind FROM files WHERE path = ?", (p,)).fetchone() or [None])[0]
+            if k is None or (k in ("test", "doc") and k not in wants):
+                continue
+            kinds[p] = k
+            memory_score[p] += 1.0 / (rank + 1)
+            related[p].append(item)
+    memory_rank = sorted(memory_score, key=lambda p: -memory_score[p])
+
+    fused = defaultdict(float)
+    for rank, p in enumerate(code_rank):
+        fused[p] += 1.0 / (RRF_K + rank)
+    for rank, p in enumerate(context_rank):
+        fused[p] += CONTEXT_WEIGHT / (RRF_K + rank)
+    for rank, p in enumerate(memory_rank):
+        fused[p] += 0.7 / (RRF_K + rank)
+    for p in fused:
+        if kinds.get(p) == "migration":
+            fused[p] *= 0.4
+
+    # A file linked to the top files gets a share of their score, less the more linked it is.
+    top = sorted(fused, key=lambda p: -fused[p])[:10]
+    boost = defaultdict(float)
+    for p in top:
+        for (q,) in db.execute("SELECT dst FROM edges WHERE src = ? UNION SELECT src FROM edges WHERE dst = ?", (p, p)):
+            if q in fused and q != p:
+                degree = db.execute("SELECT count(*) FROM edges WHERE src = ? OR dst = ?", (q, q)).fetchone()[0] or 1
+                boost[q] += 0.3 * fused[p] / math.sqrt(degree)
+    for q, b in boost.items():
+        fused[q] += b
+    ranked = sorted(fused, key=lambda p: -fused[p])
+
+    commit, built = (dict(db.execute("SELECT key, value FROM meta")).get(k) for k in ("commit", "built"))
+    age = int((time.time() - int(built or 0)) / 60)
+    if not ranked:
+        print(f"graphify-src: no indexed file matches {a.question!r} (index of {str(commit)[:8]}, {age} min old); search the tree")
+        return
+    # No confidence is printed: the top score's margin over the second was measured as one and
+    # was right less often when high (62% against 78% in the first 3, 2026-12-02).
+    print(f"graphify-src: {len(ranked)} files for {a.question!r}; index of {str(commit)[:8]}, {age} min old; "
+          f"{int((time.time() - started) * 1000)} ms\n")
+    base = root
+    budget, used = a.budget * 4, 0
+    for p in ranked[: a.top]:
+        line, symbol = best_chunk.get(p, (1, os.path.basename(p)))
+        try:
+            with open(os.path.join(base, p), encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            print(f"### {p}:{line}  {symbol}  (not readable)\n")
+            continue
+        lo, hi = max(1, line - 2), min(len(lines), line + a.lines)
+        chunk = "".join(f"{i:6d}\t{lines[i - 1]}" for i in range(lo, hi + 1))
+        links = [q for (q,) in db.execute("SELECT DISTINCT src FROM edges WHERE dst = ? LIMIT 3", (p,))]
+        notes = []
+        if links:
+            notes.append("used by: " + ", ".join(links))
+        if related.get(p):
+            notes.append("past work: " + ", ".join(dict.fromkeys(related[p][:3])))
+        block = f"### {p}:{lo}-{hi}  {symbol}\n" + ("".join(f"  {n}\n" for n in notes)) + chunk
+        if used + len(block) > budget:
+            print(f"### {p}:{line}  {symbol}  (budget reached)")
+            continue
+        print(block)
+        used += len(block)
+    rest = ranked[a.top: a.top + a.more]
+    if rest:
+        print("More:")
+        for p in rest:
+            line, symbol = best_chunk.get(p, (1, ""))
+            print(f"  {p}:{line}  {symbol}")
+    if a.hide_memory or os.environ.get("GRAPHIFY_SRC_RANKED"):
+        print("RANKED " + " ".join(ranked[:10]))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("question", nargs="?")
+    ap.add_argument("--index", action="store_true")
+    ap.add_argument("--full", action="store_true")
+    ap.add_argument("--top", type=int, default=3)
+    ap.add_argument("--more", type=int, default=5)
+    ap.add_argument("--lines", type=int, default=30)
+    ap.add_argument("--budget", type=int, default=3000)
+    ap.add_argument("--graph", default=None)
+    ap.add_argument("--hide-memory", default="")
+    ap.add_argument("--context", default="", help="more text about the question (an issue body): ranked on its own, then fused")
+    a = ap.parse_args()
+    root = find_root(os.getcwd())
+    if root is None and a.graph is None:
+        sys.exit("graphify-src: no graphify-out/ found above the current directory")
+    graph = os.path.abspath(a.graph or os.path.join(root, "graphify-out", "graph.json"))
+    tree = root or os.path.dirname(os.path.dirname(graph))
+    if a.index:
+        build_index(tree, graph, a.full)
+    elif a.question:
+        answer(a, tree, graph)
+    else:
+        ap.print_usage()
+
+
+if __name__ == "__main__":
+    main()
