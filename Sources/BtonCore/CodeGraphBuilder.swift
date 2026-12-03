@@ -397,7 +397,13 @@ public actor CodeGraphBuilder {
         let indexed = await GraphSearch.refreshIndex(tree: worktree, store: store, python: python, runner: runner)
         if !indexed.summary.contains(": 0 read, 0 gone") { log("graph \(slug): index \(indexed.summary)") }
         guard indexed.ok else {
-            try? FileManager.default.removeItem(at: stampURL)
+            // The index left in place is still of the last commit it reached: the stamp keeps that
+            // commit for the jobs' line, and no longer matches, so the next sync tries again.
+            if let last = CodeGraph.indexedCommit(of: store) {
+                try? Data("\(last) failed".utf8).write(to: stampURL, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: stampURL)
+            }
             return .failed("the index could not be made: \(indexed.summary)")
         }
         if let stamp = indexStamp(tip: tip, store: store) { try? Data(stamp.utf8).write(to: stampURL, options: .atomic) }
