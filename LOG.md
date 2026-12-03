@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.45.1 (2026-12-03)
 
 **The code graph repairs itself.** A graph build that failed was tried again the same way at the next sync, and a graph or search index that went bad stayed bad until a person looked. Now a failed incremental update is followed by a full build, a failed full build by one from a clean copy without graphify's caches, and clean builds that keep failing wait 10 minutes, then longer each time, up to 6 hours, so a graph that cannot be built does not take a core at every sync. A search index that cannot be updated is made again in full at once, an index that fails its integrity check is never copied into the next update, an index that cannot be made even in full sends the graph to a clean build, and a sync where neither the base nor the graph changed no longer starts Python to check the index (on kazu that check was 6 s and 290 MB at every sync). A missing `graph.json` is always built in full: before, a graph deleted beside its marker was updated incrementally into a partial one. graphify is installed by Bton itself when no Python has it, made again when Bton's own venv no longer runs, and upgraded in place when it holds a graphify older than 0.9.125, the version the incremental updates were measured on; installs are pinned to it. A Mac with its own older graphify builds in full every time, since 0.9.48 lost nodes in incremental updates. While an index is being repaired, `graphify-src` tells the agent in one line to search the tree, never with a traceback.
 
