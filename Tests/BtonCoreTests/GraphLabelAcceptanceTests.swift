@@ -134,10 +134,13 @@ struct GraphLabelAcceptanceTests {
 
     private static let makeNames = "printf '%s\\n' '{}' > graphify-out/.graphify_labels.json"
 
+    // A moved base builds no graph since 0.46.0; only the daily full build names communities.
+    private static let dailyBuildDue = Date.now.addingTimeInterval(-CodeGraphBuilder.fullRebuildInterval - 60)
+
     private static func ageBuild(_ f: GraphFixture, labeledAt: Date?) throws {
         let built = try #require(CodeGraph.marker(in: f.store))
         try CodeGraph.writeMarker(.init(commit: built.commit, at: built.at, shape: built.shape, memoryAt: built.memoryAt,
-                                        labeledAt: labeledAt, fullAt: built.fullAt), in: f.store)
+                                        labeledAt: labeledAt, fullAt: Self.dailyBuildDue), in: f.store)
     }
 }
 

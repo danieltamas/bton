@@ -48,7 +48,7 @@ struct GraphLabelBackoffAcceptanceTests {
         let tried = try #require(first.labelTriedAt)
         #expect(abs(tried.timeIntervalSinceNow) < 60)
 
-        // A fresh base commit must rebuild without paying for another failed naming run.
+        // The daily build must not pay for another failed naming run.
         try Self.ageBuild(f, marker: first, labelTriedAt: tried)
         let secondTip = try await f.commitOnOrigin("second")
         await f.refresh()
@@ -83,9 +83,12 @@ struct GraphLabelBackoffAcceptanceTests {
         #expect(marker.labeledAt == nil)
     }
 
+    // A moved base builds no graph since 0.46.0; only the daily full build names communities.
+    private static let dailyBuildDue = Date.now.addingTimeInterval(-CodeGraphBuilder.fullRebuildInterval - 60)
+
     private static func ageBuild(_ f: GraphFixture, marker: CodeGraph.Marker, labelTriedAt: Date) throws {
         try CodeGraph.writeMarker(.init(commit: marker.commit, at: marker.at, shape: marker.shape, memoryAt: marker.memoryAt,
-                                        labeledAt: nil, labelTriedAt: labelTriedAt, fullAt: marker.fullAt), in: f.store)
+                                        labeledAt: nil, labelTriedAt: labelTriedAt, fullAt: Self.dailyBuildDue), in: f.store)
     }
 }
 
