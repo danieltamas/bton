@@ -279,11 +279,16 @@ actor Dispatcher {
             jobs.note(job, "\(CodeGraph.linkName) kept: \(error.localizedDescription)")
             return nil
         }
+        // The search follows the base at every sync and the memory with it, while the graph is
+        // rebuilt daily: the line names where the search and the memory are, not the graph's last build.
+        var current = marker
+        current.commit = CodeGraph.indexedCommit(of: store) ?? marker.commit
+        current.memoryAt = GraphMemory.state(in: store)?.updatedAt ?? marker.memoryAt
         // The memory's files beside the graph, so a query's hit on memory/... opens in this tree.
-        if marker.memoryAt != nil {
+        if current.memoryAt != nil {
             do { try GraphMemory.link(into: worktree, store: store) } catch { jobs.note(job, "\(GraphMemory.folderName) not linked: \(error.localizedDescription)") }
         }
-        return CodeGraph.instructionLine(base: base, marker: marker, template: graphInstruction, tool: tool)
+        return CodeGraph.instructionLine(base: base, marker: current, template: graphInstruction, tool: tool)
     }
 
     /// Worktree, checks, then the command, or the agent's spawn: `watch` takes the agent from there.

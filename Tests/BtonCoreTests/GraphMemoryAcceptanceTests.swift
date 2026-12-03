@@ -110,14 +110,16 @@ struct GraphMemoryAcceptanceTests {
         let cases: [(CodeGraph.Marker?, Bool, String?)] = [
             (nil, true, "no graph"),
             (marker("other", shape: nil), false, "no graph"),
-            (marker("other", shape: nil), true, "base moved to tip"),
+            // Behavior change: a moved base is no cause; the index follows it, the graph is daily.
+            (marker("other", shape: nil), true, "graph shape"),
+            (marker("other"), true, nil),
             (marker(shape: nil), true, "graph shape"),
             (marker(), true, nil),
             (marker(memoryAt: nil), true, nil),
             (marker(memoryAt: now), true, nil)
         ]
         for (marker, built, expected) in cases {
-            let reason = GraphMemory.rebuildReason(marker: marker, built: built, tip: "tip", now: now)
+            let reason = GraphMemory.rebuildReason(marker: marker, built: built, now: now)
             if let expected { #expect(reason?.hasPrefix(expected) == true) }
             else { #expect(reason == nil) }
         }

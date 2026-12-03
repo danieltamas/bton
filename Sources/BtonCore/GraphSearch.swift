@@ -54,8 +54,10 @@ public enum GraphSearch {
     /// so the graph itself is suspect.
     public static func refreshIndex(tree: URL, store: URL, python: String, runner: ProcessRunner = ProcessRunner()) async -> (summary: String, ok: Bool) {
         guard let script else { return ("not in this build", true) }
+        // The index sits in the store beside the graph, which may not be built yet: the script
+        // finds the store from this path and reads the links only when the file is there.
         let graph = store.appendingPathComponent("graph.json").path
-        guard FileManager.default.fileExists(atPath: graph) else { return ("no graph yet", true) }
+        try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var failures: [String] = []
         for full in [false, true] {
             do {

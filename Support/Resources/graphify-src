@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """graphify-src: from a question to the source files it is about, in one call.
 
-Reads graphify-out/index.sqlite, a word index built from the code graph and the tree:
+Reads graphify-out/index.sqlite, a word index of the tree, with the import and call links of the
+daily code graph:
 - every symbol as a chunk (its leading comment and body up to the next symbol, 80 lines at
   most), every file's header, and the graph memory's issues and PRs;
 - words split the same way on both sides (camelCase, snake_case, light stemming), ranked by
@@ -19,7 +20,7 @@ Stdlib only: the reader starts in about 50 ms; numpy alone would cost 280.
 import argparse, hashlib, json, math, os, re, sqlite3, subprocess, sys, time
 from collections import defaultdict
 
-SHAPE = "4"  # 4: symbols only from a graph of the same commit (2026-12-02)
+SHAPE = "5"  # 5: symbols from each file's own lines, links from the daily graph (2026-12-03)
 STOP = set("""a an the and or but if then else of to in on at by for with from into onto about as is are was
 were be been being do does did done can could should would will shall may might must not no nor so than
 that this these those it its we you he she they them our your their there here what which who whom
@@ -103,20 +104,9 @@ def kind_of(path):
     return "source"
 
 
-def symbol_starts(nodes):
-    """Per source file, its symbols' start lines and names from the graph."""
-    starts = defaultdict(list)
-    for n in nodes:
-        src = n.get("source_file")
-        if not src or n.get("file_type") != "code":
-            continue
-        m = re.search(r"\d+", str(n.get("source_location") or ""))
-        line = int(m.group()) if m else 1
-        label = n.get("label") or ""
-        if line <= 1 and label == os.path.basename(src):
-            continue  # the file node itself
-        starts[src].append((line, label))
-    return starts
+def line_symbols(text):
+    """The declarations `SYMBOL` finds, as (line, name)."""
+    return [(i + 1, m.group(1)) for i, line in enumerate(text.splitlines()) if (m := SYMBOL.match(line))]
 
 
 def chunk_file(path, text, symbols):
@@ -142,7 +132,7 @@ def comment_words(text):
     return " ".join(w for line in text.splitlines() if COMMENT.match(line) for w in words(line))
 
 
-def index_file(db, root, path, blob, symbols):
+def index_file(db, root, path, blob):
     db.execute("DELETE FROM chunks WHERE path = ?", (path,))
     db.execute("DELETE FROM files WHERE path = ?", (path,))
     try:
@@ -152,7 +142,7 @@ def index_file(db, root, path, blob, symbols):
         return
     db.execute("INSERT INTO files VALUES (?, ?, ?)", (path, blob, kind_of(path)))
     pathw = " ".join(words(path))
-    for line, symbol, chunk in chunk_file(path, text, symbols):
+    for line, symbol, chunk in file_chunks(text):
         db.execute("INSERT INTO chunks(path, line, symbol, pathw, symbolw, commentw, bodyw) VALUES (?,?,?,?,?,?,?)",
                    (path, line, symbol, pathw, " ".join(words(symbol)), comment_words(chunk), " ".join(words(chunk))))
 
@@ -243,19 +233,10 @@ def update_index(root, graph, full):
     if db.execute("SELECT value FROM meta WHERE key='shape'").fetchone() not in (None, (SHAPE,)):
         db.close(); os.remove(staging)
         return update_index(root, graph, True)
-    # The graph (86 MB on kazu, 1 s to read) only when it changed since the last update or a file
-    # changed: the links and every file's symbols come from it.
-    graph_stamp = str(os.stat(graph).st_mtime_ns)
+    # The graph (86 MB on kazu, 1 s to read), rebuilt daily, is read only when it changed since the
+    # last update, and only for the links behind "used by".
+    graph_stamp = str(os.stat(graph).st_mtime_ns) if os.path.exists(graph) else "none"
     graph_changed = db.execute("SELECT value FROM meta WHERE key='graph'").fetchone() != (graph_stamp,)
-    loaded = {}
-
-    def graph_data():
-        if not loaded:
-            with open(graph, encoding="utf-8") as f:
-                g = json.load(f)
-            loaded["nodes"], loaded["links"] = g.get("nodes", []), g.get("links", g.get("edges", []))
-            loaded["starts"] = symbol_starts(loaded["nodes"])
-        return loaded
     # The tree's files and their blobs: one git call, no hashing here.
     tracked = {}
     for line in git(root, "ls-files", "-s").splitlines():
@@ -269,12 +250,18 @@ def update_index(root, graph, full):
     for path in gone:
         db.execute("DELETE FROM chunks WHERE path = ?", (path,))
         db.execute("DELETE FROM files WHERE path = ?", (path,))
-    # A changed file's symbols come from the graph, which Bton updates on every base move before
-    # this runs: one parse of each file, by graphify.
+    # A changed file's symbols come from its own lines, and windows cover the lines no declaration
+    # does: the index follows every base move without waiting for a graph build, and ranks as well
+    # as with graphify's symbols (108 kazu issues, 2026-12-03: 60% vs 65% first hit, 83% vs 80% in
+    # the first six, MRR 0.69 vs 0.72).
     for path in changed:
-        index_file(db, root, path, tracked[path], graph_data()["starts"].get(path, []))
-    if graph_changed:
-        index_edges(db, graph_data()["nodes"], graph_data()["links"])
+        index_file(db, root, path, tracked[path])
+    if graph_changed and graph_stamp == "none":
+        db.execute("DELETE FROM edges")  # no graph, no links: never the links of one that is gone
+    elif graph_changed:
+        with open(graph, encoding="utf-8") as f:
+            g = json.load(f)
+        index_edges(db, g.get("nodes", []), g.get("links", g.get("edges", [])))
     index_memory(db, os.path.join(out_dir, "memory"))
     head = git(root, "rev-parse", "HEAD").strip()
     n_chunks = str(db.execute("SELECT count(*) FROM chunks").fetchone()[0])
@@ -310,12 +297,12 @@ def git_lines(root, *args):
     return [p.decode("utf-8", "surrogateescape") for p in out.stdout.split(b"\0") if p]
 
 
-def overlay_chunks(text):
-    """Chunks for a file read at question time: each declaration the pattern finds, then fixed
-    windows over every line no chunk covers, so no edited code is left out of the search."""
+def file_chunks(text):
+    """A file's chunks, in the index and for a file read at question time: each declaration the
+    pattern finds, then fixed windows over every line no chunk covers, so no code is left out of
+    the search where the pattern finds no declaration (a C function, a Java method)."""
     lines = text.splitlines()
-    symbols = [(i + 1, m.group(1)) for i, line in enumerate(lines) if (m := SYMBOL.match(line))]
-    chunks = chunk_file("", text, symbols)
+    chunks = chunk_file("", text, line_symbols(text))
     covered = set(range(1, min(30, len(lines)) + 1))
     for start, _symbol, _chunk in chunks[1:]:
         covered.update(range(start, min(start + CHUNK_LINES, len(lines) + 1)))
@@ -377,7 +364,7 @@ def overlay(db, root, commit):
         total += size
         db.execute("INSERT INTO fresh.replaced VALUES (?)", (path,))
         pathw = " ".join(words(path))
-        for line, symbol, chunk in overlay_chunks(text):
+        for line, symbol, chunk in file_chunks(text):
             db.execute("INSERT INTO fresh.overlay VALUES (?,?,?,?,?,?,?)",
                        (path, line, symbol, pathw, " ".join(words(symbol)), comment_words(chunk), " ".join(words(chunk))))
     note = f"; {len(changed) - len(kept)} files changed here read fresh"

@@ -1,26 +1,25 @@
 import Foundation
 
-/// Builds each repo's code graph after a sync: at most one build per repo at a time, only when
-/// the branch PRs merge into moved since the last one. graphify's own code rebuild (no LLM) runs
-/// in `.worktrees/bton-graph`, detached at that tip, with `graphify-out` linked to the store.
+/// After each sync, per repo, at most one at a time: the search index follows the tip of the
+/// branch PRs merge into (only the files whose git blob changed are read, about 1 s on kazu),
+/// and graphify's code graph, which the index takes only the "used by" links from and the Module
+/// map and Features registry take the modules from, is built once a day. Both run in
+/// `.worktrees/bton-graph`, detached at that tip, with `graphify-out` linked to the store.
 public actor CodeGraphBuilder {
     /// A full code rebuild of lexito takes minutes; Bton's sources take 2.5 s.
     public static let buildTimeout: Duration = .seconds(1800)
     public static let niceness = 10
     /// graphify's CLI has no build command: the code rebuild is a function of its `watch` module.
-    /// Incremental: graphify re-reads only the files its manifest says changed (with no manifest it
-    /// builds in full). Measured on kazu, graphify 0.9.125, 24 cores (2026-12-02): 20-22 s per base
-    /// move against 33-36 s for a full build, no node lost; it drops about 10 of 111,000 links of
-    /// unchanged files, which the daily full build restores (`fullRebuildInterval`).
-    public static func script(full: Bool) -> String {
-        "from graphify.watch import _rebuild_code; from pathlib import Path; import sys; "
-            + "sys.exit(0 if _rebuild_code(Path('.')\(full ? "" : ", incremental=True")) else 1)"
-    }
+    /// Always in full: an update per base move cost 67-94 s of CPU on kazu on this Mac and made the
+    /// search no better than the index's own per-file symbols (108 kazu issues, 2026-12-03: 65% vs
+    /// 60% first hit, 80% vs 83% in the first six).
+    public static let script = "from graphify.watch import _rebuild_code; from pathlib import Path; import sys; "
+        + "sys.exit(0 if _rebuild_code(Path('.')) else 1)"
     static let item = "graph"
     static let missingPython = "graphify's Python not found; Bton is installing it (or set one in Settings > Agents)"
 
-    /// Every base move and memory change updates the graph at once, incrementally; a full build
-    /// runs when there is no graph or its shape changed, and once this long after the last one.
+    /// The graph is built when there is none, its shape changed, a repair is due, or this long
+    /// after the last build; never for a base move alone.
     public static let fullRebuildInterval: TimeInterval = 24 * 60 * 60
     /// The communities get names from the model this often, in the build that follows: a
     /// rebuild keeps the names it can match and names the rest after their biggest node.
@@ -84,11 +83,11 @@ public actor CodeGraphBuilder {
         let clone = URL(fileURLWithPath: path, isDirectory: true)
         let store = CodeGraph.store(for: repo.slug, home: home)
         running[key] = Task { [runner, log, jobs, claude, slug = repo.slug, environment = repo.environment ?? [:]] in
-            guard let fullOnly = await self.usable(python, key: key, slug: slug) else { return await self.finished(key) }
+            guard await self.usable(python, key: key, slug: slug) else { return await self.finished(key) }
             do {
                 await self.checkSQLGrammar(python: python, slug: slug)
                 try await Self.build(slug: slug, clone: clone, branch: branch, store: store, python: python, ghPath: ghPath,
-                                     fullOnly: fullOnly, jobs: jobs, environment: environment, claude: claude, runner: runner, log: log,
+                                     jobs: jobs, environment: environment, claude: claude, runner: runner, log: log,
                                      memoryProblem: { await self.memoryNotRefreshed(key, slug: slug, $0) },
                                      labelProblem: { await self.notLabeled(key, slug: slug, $0) },
                                      waiting: { await self.repairWaits(key, slug: slug, $0) })
@@ -118,17 +117,16 @@ public actor CodeGraphBuilder {
     /// An install that failed (no network, no Python) is tried again this long after.
     static let installRetry: TimeInterval = 6 * 60 * 60
 
-    /// Nil: this Python cannot build now (Bton's own venv is being installed again, or a person's
-    /// graphify does not import). Else whether every build must be full: a graphify older than
-    /// `GraphRepair.graphifyVersion` in a person's own venv loses nodes in an incremental update.
-    private func usable(_ python: String, key: String, slug: String) async -> Bool? {
+    /// False when this Python cannot build now: Bton's own venv is being installed or upgraded, or
+    /// a person's graphify does not import. A person's older graphify builds as it is.
+    private func usable(_ python: String, key: String, slug: String) async -> Bool {
         let runtime: Runtime
         if let known = runtimes[python] {
             runtime = known
         } else {
             // A probe that did not finish (a Mac under load) says nothing: no build this sync, and
             // never a reinstall that would delete a venv that works.
-            guard let probed = await probe(python) else { return nil }
+            guard let probed = await probe(python) else { return false }
             runtime = probed
             runtimes[python] = runtime
         }
@@ -136,20 +134,19 @@ public actor CodeGraphBuilder {
         switch runtime {
         case .current:
             runtimeNotes[key] = nil
-            return false
+            return true
         case let .outdated(version) where own:
             installGraphify(slug: slug, fresh: false, reason: "graphify \(version) is older than \(GraphRepair.graphifyVersion)")
-            return nil
-        case let .outdated(version):
-            note(key, slug: slug, "graphify \(version) at \(python) is older than \(GraphRepair.graphifyVersion): every build is full; "
-                + "update it with: \(python) -m pip install '\(CodeGraph.installPackage)'")
+            return false
+        case .outdated:
+            runtimeNotes[key] = nil
             return true
         case let .broken(problem) where own:
             installGraphify(slug: slug, fresh: true, reason: "graphify does not run: \(problem)")
-            return nil
+            return false
         case let .broken(problem):
             note(key, slug: slug, "graphify at \(python) does not run, no build: \(problem)")
-            return nil
+            return false
         }
     }
 
@@ -273,7 +270,7 @@ public actor CodeGraphBuilder {
     /// The graph is built in a copy of the store and published by a swap, so a build that fails
     /// half-way, or is stopped, leaves the graph every job reads as it was.
     private static func build(slug: String, clone: URL, branch: String, store: URL, python: String, ghPath: String,
-                              fullOnly: Bool, jobs: JobStore?, environment: [String: String], claude: @Sendable () -> String?,
+                              jobs: JobStore?, environment: [String: String], claude: @Sendable () -> String?,
                               runner: ProcessRunner, log: @escaping @Sendable (String) -> Void,
                               memoryProblem: @Sendable (String?) async -> Void,
                               labelProblem: @Sendable (String?) async -> Void,
@@ -281,40 +278,43 @@ public actor CodeGraphBuilder {
         let worktree = try await Worktrees.prepare(clone: clone, branch: branch, item: item, ghPath: ghPath, runner: runner)
         // The tree's own commit, not the remote ref: a dispatch fetching beside this build moves the ref.
         let tip = try await Worktrees.head(of: worktree, ghPath: ghPath, runner: runner)
-        // Every sync: what changed on GitHub since the last one goes into the memory's files now,
-        // whether or not the graph is rebuilt, so a job's query lands on the current file.
-        let memory = await refreshMemory(slug: slug, store: store, ghPath: ghPath, jobs: jobs, environment: environment,
-                                         log: log, problem: memoryProblem)
-        // The launcher is checked here, where the graphify Python is known. The search index is
-        // brought up to the published graph after any update below, and also when nothing changed
-        // (a missing or outdated index rebuilds itself).
-        if let problem = GraphSearch.installLauncher(python: python) { log("graph \(slug): \(GraphSearch.program) not installed: \(problem)") }
-        let repair = GraphRepair.state(of: store)
-        let built = CodeGraph.isBuilt(store)
-        let due = repair.map { "repairing after \($0.failures) failed: \($0.problem)" }
-            ?? GraphMemory.rebuildReason(marker: CodeGraph.marker(in: store), built: built, tip: tip, now: .now)
-        guard let reason = due else {
-            let indexed = await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
-            if case let .failed(problem) = indexed {
-                GraphRepair.save(GraphRepair.failed(.full, after: nil, problem: problem, now: .now), of: store)
-            }
-            return
-        }
-        // No graph.json with a marker and a manifest left would let graphify update nothing into
-        // a partial graph: a missing graph is always built in full.
-        guard let attempt = GraphRepair.attempt(after: repair, needsFull: fullOnly || !built
-                                                    || CodeGraph.needsFullBuild(CodeGraph.marker(in: store), now: .now), now: .now) else {
-            if let repair {
-                await waiting("graph not built since \(repair.failures) builds failed (\(repair.problem)); the next try is at "
-                              + ISO8601DateFormatter().string(from: repair.at.addingTimeInterval(GraphRepair.wait(after: repair.cleanFailures))))
-            }
-            return
-        }
+        // First, while the store may still be empty: a graph the clone already has moves into it.
         switch try CodeGraph.link(into: clone, store: store) {
         case .moved: log("graph \(slug): moved \(clone.path)/\(CodeGraph.linkName) into \(store.path)")
         case let .kept(reason): log("graph \(slug): \(clone.path): \(reason)")
         case let .relinked(from): log("graph \(slug): \(clone.path)/\(CodeGraph.linkName) led to \(from), now to \(store.path)")
         case .linked, .alreadyLinked: break
+        }
+        // Every sync: what changed on GitHub since the last one goes into the memory's files now,
+        // whether or not the graph is rebuilt, so a job's query lands on the current file.
+        let memory = await refreshMemory(slug: slug, store: store, ghPath: ghPath, jobs: jobs, environment: environment,
+                                         log: log, problem: memoryProblem)
+        // The launcher is checked here, where the graphify Python is known. The search index follows
+        // the tip at every sync, graph or not (a missing or outdated index rebuilds itself).
+        if let problem = GraphSearch.installLauncher(python: python) { log("graph \(slug): \(GraphSearch.program) not installed: \(problem)") }
+        // The index script finds its tree by the graphify-out above it: without the link here it
+        // would find the clone's, and index the clone's branch.
+        guard try point(worktree, at: store) else {
+            log("graph \(slug): not built: \(worktree.path)/\(CodeGraph.linkName) is a file or directory of the tree")
+            return
+        }
+        let indexed = await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
+        var repair = GraphRepair.state(of: store)
+        // An index that cannot be made even in full could not read the graph's links: the graph is
+        // built again, from a clean copy if a build already failed.
+        if repair == nil, case let .failed(problem) = indexed {
+            repair = GraphRepair.failed(.full, after: nil, problem: problem, now: .now)
+            GraphRepair.save(repair, of: store)
+        }
+        let due = repair.map { "repairing after \($0.failures) failed: \($0.problem)" }
+            ?? GraphMemory.rebuildReason(marker: CodeGraph.marker(in: store), built: CodeGraph.isBuilt(store), now: .now)
+        guard let reason = due else { return }
+        guard let attempt = GraphRepair.attempt(after: repair, now: .now) else {
+            if let repair {
+                await waiting("graph not built since \(repair.failures) builds failed (\(repair.problem)); the next try is at "
+                              + ISO8601DateFormatter().string(from: repair.at.addingTimeInterval(GraphRepair.wait(after: repair.cleanFailures))))
+            }
+            return
         }
         let staging = try stage(store, without: attempt == .clean ? GraphRepair.caches : [])
         guard try point(worktree, at: staging) else {
@@ -325,11 +325,12 @@ public actor CodeGraphBuilder {
         try GraphMemory.copy(into: worktree, store: store)
         let started = Date.now
         let previousMarker = CodeGraph.marker(in: store)
-        let full = attempt != .incremental
         var published = false
         let buildLog = try BuildLog(at: staging.appendingPathComponent(CodeGraph.buildLogName))
         do {
-            let result = try await runner.run("/usr/bin/nice", ["-n", String(niceness), python, "-c", script(full: full)], in: worktree,
+            // Background priority: macOS runs it on the efficiency cores and throttles its disk use,
+            // so a daily build never slows what the person is doing.
+            let result = try await runner.run("/usr/sbin/taskpolicy", ["-b", python, "-c", script], in: worktree,
                                               environment: ["GIT_TERMINAL_PROMPT": "0"], timeout: buildTimeout,
                                               output: { buildLog.append($0) })
             guard result.status == 0, CodeGraph.isBuilt(staging) else {
@@ -350,10 +351,10 @@ public actor CodeGraphBuilder {
             // The marker travels with its graph: a reader never sees one generation's graph with another's marker.
             try CodeGraph.writeMarker(.init(commit: tip, at: .now, shape: CodeGraph.shape, memoryAt: memory?.updatedAt,
                                             labeledAt: labeledAt, labelTriedAt: labelTriedAt,
-                                            fullAt: full ? started : previousMarker?.fullAt), in: staging)
+                                            fullAt: started), in: staging)
             try publish(staging, as: store)
             published = true
-            let kind = attempt == .clean ? "built in full from a clean copy" : full ? "built in full" : "updated"
+            let kind = attempt == .clean ? "built from a clean copy" : "built"
             log("graph \(slug): \(kind) at \(tip.prefix(8)) in \(Int(Date.now.timeIntervalSince(started)))s (\(reason))")
         } catch ProcessRunner.Failure.timedOut {
             let problem = "build timed out after \(Int(buildTimeout.components.seconds / 60)) minutes"
@@ -366,34 +367,32 @@ public actor CodeGraphBuilder {
         }
         try? FileManager.default.removeItem(at: staging)
         // Whatever happened, the tree reads the published graph, like every other checkout.
-        if CodeGraph.isBuilt(store) { _ = try point(worktree, at: store) }
-        let indexed = await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
-        // A published build ends the repair only with an index made from it; a failed build already
-        // said why, and the index of an older graph says nothing of this one.
+        _ = try point(worktree, at: store)
+        let relinked = await refreshIndex(slug: slug, worktree: worktree, tip: tip, store: store, python: python, runner: runner, log: log)
+        // A published build ends the repair only with an index that read its links; a failed build
+        // already said why.
         guard published else { return }
-        if case let .failed(problem) = indexed {
-            GraphRepair.save(GraphRepair.failed(attempt == .clean ? .clean : .full, after: repair, problem: problem, now: .now), of: store)
+        if case let .failed(problem) = relinked {
+            GraphRepair.save(GraphRepair.failed(attempt, after: repair, problem: problem, now: .now), of: store)
         } else {
             GraphRepair.save(nil, of: store)
         }
     }
 
     enum Indexed: Equatable {
-        case made, skipped
+        case made
         case failed(String)
     }
 
-    /// The search index follows the published graph: the files whose git blob changed since its
-    /// last update are re-read, with the graph's own symbols for them (no second parse). Only when
-    /// that graph is of the checkout's commit: after a failed build the index keeps its last state
-    /// rather than record new files with an older graph's symbols as current. An index that cannot
-    /// be made even in full means the graph cannot be read: the caller sends it to a clean build.
+    /// The search index follows the tip: the files whose git blob changed since its last update are
+    /// re-read, their symbols found line by line, and the "used by" links are read again from the
+    /// graph when it was rebuilt. An index that cannot be made even in full could not read the
+    /// graph: the caller sends it to a build.
     private static func refreshIndex(slug: String, worktree: URL, tip: String, store: URL, python: String,
                                      runner: ProcessRunner, log: @Sendable (String) -> Void) async -> Indexed {
-        guard CodeGraph.marker(in: store)?.commit == tip else { return .skipped }
         // Nothing to read when the tip, the graph and the index are the ones of the last update:
         // no Python, no copy of the index (kazu's: 6 s and 290 MB, at every sync, for nothing).
-        let stampURL = store.deletingLastPathComponent().appendingPathComponent(".\(store.lastPathComponent).indexed")
+        let stampURL = CodeGraph.indexStampURL(of: store)
         if let stamp = indexStamp(tip: tip, store: store), (try? String(contentsOf: stampURL, encoding: .utf8)) == stamp { return .made }
         let indexed = await GraphSearch.refreshIndex(tree: worktree, store: store, python: python, runner: runner)
         if !indexed.summary.contains(": 0 read, 0 gone") { log("graph \(slug): index \(indexed.summary)") }
@@ -413,8 +412,11 @@ public actor CodeGraphBuilder {
             (try? FileManager.default.attributesOfItem(atPath: store.appendingPathComponent(name).path)[.modificationDate] as? Date)
                 .map { String($0.timeIntervalSince1970) }
         }
-        guard let graph = time("graph.json"), let index = time("index.sqlite") else { return nil }
-        return "\(tip) \(graph) \(index) \(time(GraphMemory.folderName + "/" + GraphMemory.stateName) ?? "-")"
+        guard let index = time("index.sqlite") else { return nil }
+        // The bundled script's own time: a Bton with a new index format runs it once to rebuild.
+        let script = GraphSearch.script.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date }
+            .map { String($0.timeIntervalSince1970) } ?? "-"
+        return "\(tip) \(time("graph.json") ?? "-") \(index) \(time(GraphMemory.folderName + "/" + GraphMemory.stateName) ?? "-") \(script)"
     }
 
     /// `graphify label` on the staging graph: claude -p names every community, and graphify

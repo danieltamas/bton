@@ -235,7 +235,7 @@ struct GraphSearchAcceptanceTests {
             try #require(result.status == 0, "git: \(result.stderr)")
         }
         func run(_ arguments: [String]) async throws -> ProcessOutput {
-            // -S excludes site packages, proving that graph.json supplies the symbols without graphify.
+            // -S excludes site packages, proving that the index needs no graphify.
             try await ProcessRunner().run("/usr/bin/python3", ["-S", Self.script.path] + arguments,
                 in: tree, timeout: .seconds(20))
         }

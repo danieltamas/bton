@@ -307,8 +307,8 @@ public enum CodeGraph {
         public var labeledAt: Date?
         /// When it last tried, whether or not the names came: a failed run waits the interval too.
         public var labelTriedAt: Date?
-        /// When graphify last built this graph in full; nil when every build since the marker had
-        /// this field was incremental, or before it existed.
+        /// When graphify last built this graph in full; nil on a marker from an incremental update
+        /// (Bton 0.45.0), which the next sync replaces with a full build.
         public var fullAt: Date?
 
         public init(commit: String, at: Date, shape: Int? = nil, memoryAt: Date? = nil, labeledAt: Date? = nil,
@@ -323,9 +323,8 @@ public enum CodeGraph {
         }
     }
 
-    /// A full build when there is no graph, its shape is not this Bton's, or the last full build
-    /// is `CodeGraphBuilder.fullRebuildInterval` old (incremental updates drop a few links of
-    /// unchanged files; a full build restores them). Otherwise graphify updates incrementally.
+    /// A build when there is no marker, its shape is not this Bton's, or the last build is
+    /// `CodeGraphBuilder.fullRebuildInterval` old.
     public static func needsFullBuild(_ marker: Marker?, now: Date) -> Bool {
         guard let marker, marker.shape == shape, let fullAt = marker.fullAt else { return true }
         return now.timeIntervalSince(fullAt) >= CodeGraphBuilder.fullRebuildInterval
@@ -367,6 +366,20 @@ public enum CodeGraph {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(marker).write(to: store.appendingPathComponent(markerName), options: .atomic)
+    }
+
+    /// Beside the store: the tip, graph, index and memory times of the last index update. Outside
+    /// the store, which a published build replaces whole.
+    static func indexStampURL(of store: URL) -> URL {
+        store.deletingLastPathComponent().appendingPathComponent(".\(store.lastPathComponent).indexed")
+    }
+
+    /// The commit the search index was last brought to, which follows the base at every sync
+    /// while the graph is rebuilt daily; nil before the first update.
+    public static func indexedCommit(of store: URL) -> String? {
+        guard let stamp = try? String(contentsOf: indexStampURL(of: store), encoding: .utf8),
+              let commit = stamp.split(separator: " ").first, !commit.isEmpty else { return nil }
+        return String(commit)
     }
 
     /// The line a job gets with its team instructions unless Settings > Agents says otherwise:

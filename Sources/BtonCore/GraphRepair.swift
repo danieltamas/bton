@@ -1,23 +1,27 @@
 import Foundation
 
 /// How a repo's graph gets well again with no one looking: a build that fails is not retried the
-/// same way. An incremental update that fails is followed by a full build; a full build that fails
-/// by one from a clean copy of the store, without graphify's caches (a damaged cache or manifest
-/// fails every build that reads it); clean builds that keep failing wait longer each time, and
-/// graphify's own install is checked again before the next one. The state sits beside the store,
-/// because a published build replaces the store whole.
+/// same way. A build that fails is followed by one from a clean copy of the store, without
+/// graphify's caches (a damaged cache or manifest fails every build that reads it); clean builds
+/// that keep failing wait longer each time, and graphify's own install is checked again before
+/// the next one. The state sits beside the store, because a published build replaces the store whole.
 public enum GraphRepair {
-    /// The graphify Bton's incremental updates were measured on: 0.9.48 lost nodes in them, 0.9.125
-    /// lost none in five kazu base moves (2026-12-02). Installs are pinned to it, and an older one
-    /// a person installed themselves builds in full every time.
+    /// The graphify Bton's builds were measured on (2026-12-02); its own venv is pinned to it and
+    /// upgraded in place when older.
     public static let graphifyVersion = "0.9.125"
     /// Run with `-c`: imports graphify and prints its version; a failure to import exits non-zero.
     public static let versionProbe = "import graphify, importlib.metadata as m; print(m.version(\"graphifyy\"))"
 
     public enum Attempt: String, Codable, Equatable, Sendable {
-        case incremental, full
+        case full
         /// In full, from a copy of the store without graphify's caches.
         case clean
+
+        /// A state saved by 0.45.1 may name an incremental update: it reads as a full build that
+        /// failed, so the repair it records goes on to a clean build.
+        public init(from decoder: Decoder) throws {
+            self = try decoder.singleValueContainer().decode(String.self) == Self.clean.rawValue ? .clean : .full
+        }
     }
 
     public struct State: Codable, Equatable, Sendable {
@@ -39,10 +43,9 @@ public enum GraphRepair {
     }
 
     /// The next build after `state`; nil while a clean build that failed waits its turn.
-    public static func attempt(after state: State?, needsFull: Bool, now: Date) -> Attempt? {
-        guard let state, state.failures > 0 else { return needsFull ? .full : .incremental }
+    public static func attempt(after state: State?, now: Date) -> Attempt? {
+        guard let state, state.failures > 0 else { return .full }
         switch state.last {
-        case .incremental: return .full
         case .full: return .clean
         case .clean: return now >= state.at.addingTimeInterval(wait(after: state.cleanFailures)) ? .clean : nil
         }

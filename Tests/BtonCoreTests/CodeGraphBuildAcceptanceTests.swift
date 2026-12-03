@@ -53,9 +53,13 @@ struct CodeGraphBuildAcceptanceTests {
         defer { f.remove() }
         await f.refresh()
         await f.builder.waitForBuilds()
-        let first = try Data(contentsOf: f.store.appendingPathComponent("bton-build.json"))
         let nextTip = try await f.commitOnOrigin("second")
         #expect(nextTip != f.tip)
+        // Behavior change: a base move alone builds nothing; the daily build comes due by age.
+        var aged = try #require(CodeGraph.marker(in: f.store))
+        aged.fullAt = Date.now.addingTimeInterval(-CodeGraphBuilder.fullRebuildInterval - 60)
+        try CodeGraph.writeMarker(aged, in: f.store)
+        let first = try Data(contentsOf: f.store.appendingPathComponent("bton-build.json"))
         try f.setPython(.partialThenFails)
         await f.refresh()
         await f.builder.waitForBuilds()
@@ -67,6 +71,11 @@ struct CodeGraphBuildAcceptanceTests {
         await f.builder.waitForBuilds()
         #expect(try f.pythonRuns() == failedRuns + 1)
         #expect(try Data(contentsOf: f.store.appendingPathComponent("bton-build.json")) == first)
+        // Behavior change: the second try is already the clean build, whose failure waits its turn.
+        var waiting = try #require(GraphRepair.state(of: f.store))
+        #expect(waiting.last == .clean)
+        waiting.at = waiting.at.addingTimeInterval(-GraphRepair.wait(after: waiting.cleanFailures) - 1)
+        GraphRepair.save(waiting, of: f.store)
         try f.setPython(.succeeds)
         await f.refresh()
         await f.builder.waitForBuilds()

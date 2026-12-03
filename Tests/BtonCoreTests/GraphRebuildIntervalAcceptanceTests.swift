@@ -12,11 +12,10 @@ struct GraphRebuildIntervalAcceptanceTests {
               fullAt: fullAge.map { now.addingTimeInterval(-$0) })
     }
 
-    @Test func movedBaseUpdatesAtOnce() {
+    // Behavior change: a moved base no longer rebuilds the graph; the search index follows it.
+    @Test func movedBaseAloneBuildsNothing() {
         for age: TimeInterval in [0, 60, 5 * 60, 60 * 60] {
-            let reason = GraphMemory.rebuildReason(marker: Self.marker(age: age), built: true,
-                                                  tip: Self.tip, now: Self.now)
-            #expect(reason == "base moved to \(Self.tip.prefix(8))")
+            #expect(GraphMemory.rebuildReason(marker: Self.marker(age: age), built: true, now: Self.now) == nil)
         }
     }
 
@@ -34,7 +33,7 @@ struct GraphRebuildIntervalAcceptanceTests {
             (Self.marker(Self.tip, age: 60, fullAge: CodeGraphBuilder.fullRebuildInterval - 60), true, nil)
         ]
         for (marker, built, expected) in cases {
-            let reason = GraphMemory.rebuildReason(marker: marker, built: built, tip: Self.tip, now: Self.now)
+            let reason = GraphMemory.rebuildReason(marker: marker, built: built, now: Self.now)
             if expected == "graph shape" { #expect(reason?.hasPrefix("graph shape") == true) }
             else { #expect(reason == expected) }
         }
@@ -47,7 +46,7 @@ struct GraphRebuildIntervalAcceptanceTests {
         #expect(CodeGraph.needsFullBuild(Self.marker(age: 60, fullAge: nil), now: Self.now))
         #expect(CodeGraph.needsFullBuild(Self.marker(age: 60, fullAge: CodeGraphBuilder.fullRebuildInterval), now: Self.now))
         #expect(!CodeGraph.needsFullBuild(Self.marker(age: 60, fullAge: 60 * 60), now: Self.now))
-        #expect(CodeGraphBuilder.script(full: true).contains("_rebuild_code(Path('.'))"))
-        #expect(CodeGraphBuilder.script(full: false).contains("_rebuild_code(Path('.'), incremental=True)"))
+        // Behavior change: every build is full; there is no incremental script.
+        #expect(CodeGraphBuilder.script.contains("_rebuild_code(Path('.'))"))
     }
 }
