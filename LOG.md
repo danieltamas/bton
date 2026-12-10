@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.46.1 (2026-12-10)
 
 **Bton no longer reads every job record on every tick.** Each tick asked for the full list of jobs about thirty times, and each ask opened and decoded every record in `~/.bton/jobs`: on this Mac 5,179 records, which is where the menu bar app's CPU went. Now the records are kept in memory and a file is read again only when its modification time or size changed, so a tick reads the directory listing and the few records that moved. Nothing in `~/.bton` is moved or deleted; the records still stay for good, for the costs.
 
