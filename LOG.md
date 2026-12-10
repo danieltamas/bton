@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**Bton no longer reads every job record on every tick.** Each tick asked for the full list of jobs about thirty times, and each ask opened and decoded every record in `~/.bton/jobs`: on this Mac 5,179 records, which is where the menu bar app's CPU went. Now the records are kept in memory and a file is read again only when its modification time or size changed, so a tick reads the directory listing and the few records that moved. Nothing in `~/.bton` is moved or deleted; the records still stay for good, for the costs.
+
 ## 0.46.0 (2026-12-03)
 
 **The search follows every base move in about a second; graphify runs once a day, in the background.** Each base move ran graphify over the whole repo, 67 to 94 s of CPU on kazu on this Mac, often several times an hour, and the search was no better for it: on 108 past kazu issues the index with its own per-file symbols put the right file first in 60% and in the first six in 83%, against 65% and 80% with graphify's symbols, and graphify's own `graphify query` managed 19% and 39%. Now a base move updates only the search index, reading the files whose content changed and finding their symbols line by line; lines no declaration covers (a C function, a Java method) are indexed in windows, so no code is left out. graphify builds the code graph once a day, when there is none, or after an upgrade, always in full and at background priority, so macOS keeps it on the efficiency cores; a failed build goes straight to a clean one. The graph still gives the Module map, the Features registry and the "used by" lines. An agent's instructions name the commit the search is at and how far the memory goes, not the graph's last build. Indexes are made again once, in full, after the update.

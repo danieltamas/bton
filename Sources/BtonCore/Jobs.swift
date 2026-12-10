@@ -260,13 +260,19 @@ public struct JobStore: Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    /// Oldest first. A file that does not decode is skipped, never fatal.
+    /// Oldest first. A file that does not decode is skipped, never fatal. Records are kept in memory
+    /// and a file is read again only when its modification time or size changed: every tick asks
+    /// for all of them dozens of times, and the records are thousands.
     public func all() -> [Job] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" }
-            .compactMap { try? Self.decoder.decode(Job.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.startedAt < $1.startedAt }
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        return Self.records.jobs(in: directory.path, files: files.filter { $0.pathExtension == "json" }) { url in
+            try? Self.decoder.decode(Job.self, from: Data(contentsOf: url))
+        }.sorted { $0.startedAt < $1.startedAt }
     }
+
+    /// Decoded records by directory, shared by every store on the same directory.
+    private static let records = RecordCache()
 
     public func save(_ job: Job) throws {
         try Self.encoder.encode(job).write(to: directory.appendingPathComponent("\(job.id.uuidString).json"),
@@ -512,4 +518,38 @@ public struct JobStore: Sendable {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
+}
+
+/// What `JobStore.all()` keeps between calls: a record per file, valid while the file's
+/// modification time and size are the ones it was read at. A file that did not decode is
+/// remembered too, so it is not read again until it changes.
+private final class RecordCache: @unchecked Sendable {
+    private struct Entry {
+        let modified: Date
+        let size: Int
+        let job: Job?
+    }
+
+    private let lock = NSLock()
+    private var directories: [String: [String: Entry]] = [:]
+
+    func jobs(in directory: String, files: [URL], decode: (URL) -> Job?) -> [Job] {
+        lock.lock()
+        defer { lock.unlock() }
+        let known = directories[directory] ?? [:]
+        var fresh: [String: Entry] = [:]
+        fresh.reserveCapacity(files.count)
+        for url in files {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let modified = values?.contentModificationDate ?? .distantPast
+            let size = values?.fileSize ?? -1
+            if let entry = known[url.path], entry.modified == modified, entry.size == size {
+                fresh[url.path] = entry
+            } else {
+                fresh[url.path] = Entry(modified: modified, size: size, job: decode(url))
+            }
+        }
+        directories[directory] = fresh
+        return fresh.values.compactMap(\.job)
+    }
 }
