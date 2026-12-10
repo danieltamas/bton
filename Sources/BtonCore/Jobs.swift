@@ -264,7 +264,7 @@ public struct JobStore: Sendable {
     /// and a file is read again only when its modification time or size changed: every tick asks
     /// for all of them dozens of times, and the records are thousands.
     public func all() -> [Job] {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.fileResourceIdentifierKey, .contentModificationDateKey, .fileSizeKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
         return Self.records.jobs(in: directory.path, files: files.filter { $0.pathExtension == "json" }) { url in
             try? Self.decoder.decode(Job.self, from: Data(contentsOf: url))
@@ -521,13 +521,15 @@ public struct JobStore: Sendable {
 }
 
 /// What `JobStore.all()` keeps between calls: a record per file, valid while the file's
-/// modification time and size are the ones it was read at. A file that did not decode is
-/// remembered too, so it is not read again until it changes.
+/// identity (an atomic save makes a new file), modification time and size are the ones it was
+/// read at. A file that did not decode is not kept, so it is read again on the next call, as
+/// it always was.
 private final class RecordCache: @unchecked Sendable {
     private struct Entry {
+        let identity: NSObject?
         let modified: Date
         let size: Int
-        let job: Job?
+        let job: Job
     }
 
     private let lock = NSLock()
@@ -540,16 +542,17 @@ private final class RecordCache: @unchecked Sendable {
         var fresh: [String: Entry] = [:]
         fresh.reserveCapacity(files.count)
         for url in files {
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let values = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey, .contentModificationDateKey, .fileSizeKey])
+            let identity = values?.fileResourceIdentifier as? NSObject
             let modified = values?.contentModificationDate ?? .distantPast
             let size = values?.fileSize ?? -1
-            if let entry = known[url.path], entry.modified == modified, entry.size == size {
+            if let entry = known[url.path], entry.identity == identity, entry.modified == modified, entry.size == size {
                 fresh[url.path] = entry
-            } else {
-                fresh[url.path] = Entry(modified: modified, size: size, job: decode(url))
+            } else if let job = decode(url) {
+                fresh[url.path] = Entry(identity: identity, modified: modified, size: size, job: job)
             }
         }
         directories[directory] = fresh
-        return fresh.values.compactMap(\.job)
+        return fresh.values.map(\.job)
     }
 }
