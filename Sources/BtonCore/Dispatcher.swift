@@ -472,7 +472,8 @@ actor Dispatcher {
             }
             // In the task, never the system prompt: a per-job value there makes every job's system
             // prompt new, so none is read from the prompt cache (bton#7: about 26,000 tokens a job).
-            let task = Self.told(prompt, scratch: scratch, graphLine: graphLine)
+            // Filled before Bton's lines go after it: a `{...}` in a path or the graph line stays as written.
+            let task = Self.told(DispatchPlanner.fill(prompt, values), scratch: scratch, graphLine: graphLine)
             var secondTemplate: AgentTemplate?
             if let secondAgent = candidate.second {
                 // The independent reviewer beside the first: same worktree and data, its own prompt,
@@ -489,7 +490,7 @@ actor Dispatcher {
             }
             // A Stop from another instance while the prompt was prepared: neither agent starts.
             if stopRequested(job.id) { return await finish(job, status: .cancelled, detail: "stopped") }
-            job.pid = try spawn(DispatchPlanner.argv(template.argv, prompt: DispatchPlanner.fill(task, values), session: job.id,
+            job.pid = try spawn(DispatchPlanner.argv(template.argv, prompt: task, session: job.id,
                                                      instructions: instructions, values: values, model: candidate.model, effort: candidate.effort,
                                                      helpersConfig: helpers?.config, scratch: scratch,
                                                      playbook: playbook,
@@ -502,12 +503,12 @@ actor Dispatcher {
             if let secondTemplate, let first = secondTemplate.argv.first, let secondPrompt = candidate.secondPrompt, var second = job.second {
                 let secondIsClaude = AgentHardening.isClaude(first)
                 let secondInstructions = secondIsClaude ? try await TeamInstructions.read(clone: clone, base: base, runner: runner) : nil
-                let secondTask = Self.told(secondPrompt, scratch: scratch, graphLine: graphLine)
+                let secondTask = Self.told(DispatchPlanner.fill(secondPrompt, values), scratch: scratch, graphLine: graphLine)
                 if stopRequested(job.id) {
                     await terminateAll(job)
                     return await finish(job, status: .cancelled, detail: "stopped")
                 }
-                second.pid = try spawn(DispatchPlanner.argv(secondTemplate.argv, prompt: DispatchPlanner.fill(secondTask, values), session: second.session,
+                second.pid = try spawn(DispatchPlanner.argv(secondTemplate.argv, prompt: secondTask, session: second.session,
                                                             instructions: secondInstructions, values: values, scratch: scratch,
                                                             playbook: try Hats.text(for: candidate.key.move, onIssue: onIssue, settings: hats), denying: candidate.denied,
                                                             worktree: worktree.path),
