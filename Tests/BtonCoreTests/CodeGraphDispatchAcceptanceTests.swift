@@ -16,11 +16,17 @@ struct CodeGraphDispatchAcceptanceTests {
         #expect(job.status == .succeeded, "\(job.detail ?? "") \(log)")
         let worktree = URL(fileURLWithPath: try #require(job.worktree))
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: worktree.appendingPathComponent("graphify-out").path) == f.graph.store.path)
+        // Behavior change (bton#7): Claude gets the line and its scratch directory in the task, as
+        // codex does; in the system prompt these per-job values kept the prompt cache from reusing it.
         let prompt = try f.systemPrompt()
         let expected = "Code graph: graphify-out/ in this checkout is graphify's graph of main at \(f.graph.tip.prefix(8)); this branch's own changes may not be in it. Run graphify-src \"<what you look for, in plain words or code names>\" before searching the tree: it ranks the source files and shows each at its best symbol, and the first search waits until you have."
-        #expect(prompt.contains(expected))
-        #expect(prompt.components(separatedBy: "Code graph:").count == 2)
-        #expect(prompt.contains("Synthetic graph team guidance\n\n" + expected))
+        #expect(prompt.contains("Synthetic graph team guidance"))
+        #expect(!prompt.contains("Code graph:"))
+        #expect(!prompt.contains("Your scratch directory is"))
+        let argv = try String(contentsOf: f.graph.root.appendingPathComponent("agent-argv"), encoding: .utf8)
+        #expect(argv.contains("Synthetic task\n\n" + PREvidence.promptLine() + "\n\nYour scratch directory is "))
+        #expect(argv.contains(": the data files this task names are there; put notes and temporary files there, not in /tmp.\n\n" + expected))
+        #expect(argv.components(separatedBy: "Code graph:").count == 2)
         #expect(try f.graph.pythonRuns() == 0)
         #expect(CodeGraph.marker(in: f.graph.store)?.commit == f.graph.tip)
         #expect(try String(contentsOf: f.graph.store.appendingPathComponent("graph.json"), encoding: .utf8) == "{\"base\":true}")

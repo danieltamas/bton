@@ -15,8 +15,9 @@ extension Dispatcher {
         }
     }
 
-    /// The task for an agent without a system prompt of Bton's: the scratch directory its data
-    /// files are in, and the code graph line, after the task in Bton's own words.
+    /// The task with the job's own values after it in Bton's own words: the scratch directory its
+    /// data files are in, and the code graph line. Every agent gets them here, Claude too: in its
+    /// system prompt they would keep the prompt cache from reusing it (bton#7).
     static func told(_ prompt: String, scratch: String?, graphLine: String?) -> String {
         var lines = [prompt]
         if let scratch { lines.append("Your scratch directory is \(scratch): the data files this task names are there; put notes and temporary files there, not in /tmp.") }

@@ -42,7 +42,9 @@ struct ScratchDirectoryAcceptanceTests {
         let text = try ScratchDirectoryFixture.value("--append-system-prompt", in: argv)
         #expect(text.hasPrefix(ownText))
         #expect(text.contains(AgentHardening.untrustedText))
-        #expect(text.contains("Your scratch directory is \(ScratchDirectoryFixture.path)"))
+        // bton#7: the path is the job's own, so it goes in the task (`Dispatcher.told`); in the
+        // system prompt it would keep the prompt cache from reusing it.
+        #expect(!text.contains(ScratchDirectoryFixture.path))
     }
 
     @Test func omittedScratchPreservesExistingArguments() throws {
@@ -62,15 +64,14 @@ struct ScratchDirectoryAcceptanceTests {
         #expect(!argv.contains("--add-dir"))
     }
 
-    @Test func repeatedHardeningMentionsScratchOnce() throws {
+    @Test func repeatedHardeningKeepsScratchOutOfTheSystemPrompt() throws {
         let template = ["claude", "--append-system-prompt", ScratchDirectoryFixture.ownText,
                         "-p", "--", "{prompt}"]
         let once = AgentHardening.hardened(template, scratch: ScratchDirectoryFixture.path)
         let twice = AgentHardening.hardened(once, scratch: ScratchDirectoryFixture.path)
-        let sentence = "Your scratch directory is \(ScratchDirectoryFixture.path)"
         for argv in [once, twice] {
             let text = try ScratchDirectoryFixture.value("--append-system-prompt", in: argv)
-            #expect(text.components(separatedBy: sentence).count - 1 == 1)
+            #expect(!text.contains(ScratchDirectoryFixture.path))
             #expect(text.hasPrefix(ScratchDirectoryFixture.ownText))
             #expect(text.contains(AgentHardening.untrustedText))
         }

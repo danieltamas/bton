@@ -150,13 +150,11 @@ public enum AgentHardening {
         if let helpers, !mcpConfigs.contains(helpers) { mcpConfigs.append(helpers) }
         if !mcpConfigs.isEmpty { argv += ["--mcp-config"] + mcpConfigs }
         // Hardening an already hardened argv changes nothing.
-        var ownPrompt = systemPrompt.map { $0.contains(untrustedText) ? $0 : $0 + "\n\n" + untrustedText } ?? untrustedText
-        if let scratch {
-            // The Write tool may only write in the working directory and the directories added to it.
-            argv += ["--add-dir", scratch]
-            let line = "Your scratch directory is \(scratch): put notes and temporary files there, not in /tmp."
-            if !ownPrompt.contains(line) { ownPrompt += " " + line }
-        }
+        let ownPrompt = systemPrompt.map { $0.contains(untrustedText) ? $0 : $0 + "\n\n" + untrustedText } ?? untrustedText
+        // The Write tool may only write in the working directory and the directories added to it.
+        // The agent hears of the directory in its task (`Dispatcher.told`), so the system prompt
+        // stays the same from job to job and is read from the prompt cache.
+        if let scratch { argv += ["--add-dir", scratch] }
         argv += ["--append-system-prompt", ownPrompt, "--settings", lockedSandbox(settings, allowing: helpers == nil ? [] : [Helpers.tool, Helpers.graphTool], working: worktree,
                                                                                      graphFirst: !denied.contains("Bash") || helpers != nil ? Helpers.serverPath : nil)]
         var seen = Set<String>()

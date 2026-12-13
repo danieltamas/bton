@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**A Claude job's system prompt is read from the prompt cache.** Bton put two values of each job's own in a Claude agent's system prompt: its scratch directory and the code graph line, which names the commit the search is at and how far the memory goes. So no two jobs had the same system prompt, and every job wrote the whole of it to the cache again: on kazu all 1,053 issue jobs of 30 days had different system prompts, and a job's first response read a median 11,000 tokens from the cache and wrote 65,000. Both values now come in the task, after it, as codex has always had them. Measured with the claude CLI on two jobs made by Bton's own command line, each in its own worktree with kazu's instructions: the second job's first response read 11,251 tokens from the cache before and 37,563 after, about 26,000 tokens a job no longer written again when jobs start within the hour of each other. The agent is told the same things; only the place changed.
+
 ## 0.46.1 (2026-12-10)
 
 **Bton no longer reads every job record on every tick.** Each tick asked for the full list of jobs about thirty times, and each ask opened and decoded every record in `~/.bton/jobs`: on this Mac 5,179 records, which is where the menu bar app's CPU went. Now the records are kept in memory and a file is read again only when its modification time or size changed, so a tick reads the directory listing and the few records that moved. Nothing in `~/.bton` is moved or deleted; the records still stay for good, for the costs.

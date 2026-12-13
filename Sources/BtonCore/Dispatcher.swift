@@ -449,7 +449,6 @@ actor Dispatcher {
             job.review = reviewTarget(for: candidate, flow: flow)
             let isClaude = template.argv.first.map(AgentHardening.isClaude) == true
             var instructions = isClaude ? try await TeamInstructions.read(clone: clone, base: base, runner: runner) : nil
-            if isClaude, let graphLine { instructions = [instructions, graphLine].compactMap { $0 }.joined(separator: "\n\n") }
             let helpers = isClaude ? try offerHelpers(candidate.helpers, graph: graphLine != nil, agents: agents, to: job.id, in: worktree) : nil
             // The hat's file that cannot be read fails the job here, before anything starts.
             let onIssue = candidate.issue != nil
@@ -471,8 +470,9 @@ actor Dispatcher {
                 try Self.attach(candidate.attachments, in: Self.scratch(job.id))
                 scratch = Self.scratch(job.id).path
             }
-            // Claude learns these through its system prompt; another agent has only the task.
-            let task = isClaude ? prompt : Self.told(prompt, scratch: scratch, graphLine: graphLine)
+            // In the task, never the system prompt: a per-job value there makes every job's system
+            // prompt new, so none is read from the prompt cache (bton#7: about 26,000 tokens a job).
+            let task = Self.told(prompt, scratch: scratch, graphLine: graphLine)
             var secondTemplate: AgentTemplate?
             if let secondAgent = candidate.second {
                 // The independent reviewer beside the first: same worktree and data, its own prompt,
@@ -501,9 +501,8 @@ actor Dispatcher {
             try jobs.save(job)
             if let secondTemplate, let first = secondTemplate.argv.first, let secondPrompt = candidate.secondPrompt, var second = job.second {
                 let secondIsClaude = AgentHardening.isClaude(first)
-                var secondInstructions = secondIsClaude ? try await TeamInstructions.read(clone: clone, base: base, runner: runner) : nil
-                if secondIsClaude, let graphLine { secondInstructions = [secondInstructions, graphLine].compactMap { $0 }.joined(separator: "\n\n") }
-                let secondTask = secondIsClaude ? secondPrompt : Self.told(secondPrompt, scratch: scratch, graphLine: graphLine)
+                let secondInstructions = secondIsClaude ? try await TeamInstructions.read(clone: clone, base: base, runner: runner) : nil
+                let secondTask = Self.told(secondPrompt, scratch: scratch, graphLine: graphLine)
                 if stopRequested(job.id) {
                     await terminateAll(job)
                     return await finish(job, status: .cancelled, detail: "stopped")

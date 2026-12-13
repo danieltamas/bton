@@ -329,9 +329,10 @@ keeps the first assignee as before.
   searching the tree. Bton appends one line of its own to the prompt naming the file; when the
   registry links the work to exactly one feature and the move edits the PR (not a review, not the
   supervisor), the line also asks for `Feature: <id>` in the PR body, which the registry job then
-  links as hard evidence (`why: feature`). Everything but that id travels as data. A codex job is
-  also told its scratch directory and the code graph line in the task text, as Claude is in its
-  system prompt. The code graph of a repo with the switch on carries the repo's memory: under
+  links as hard evidence (`why: feature`). Everything but that id travels as data. Every agent job,
+  Claude and codex alike, is told its scratch directory and the code graph line in the task text,
+  never in the system prompt: both change from job to job, and the system prompt is kept the same
+  so the prompt cache can reuse it. The code graph of a repo with the switch on carries the repo's memory: under
   `memory/` beside `graphify-out` in every job's tree (a link to `~/.bton/graphs/<owner>__<repo>/memory`)
   are one Markdown file per issue (`memory/issues/<n>.md`, body and comments, so a `## Decision:`
   comment is found by its heading), per PR (`memory/prs/<n>.md`, with reviews and files) and per
