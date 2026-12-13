@@ -388,7 +388,7 @@ struct SupervisorEngineAcceptanceTests {
         #expect(runs.count == 1)
         #expect(runs.first?.steered == true)
         try await f.base.waitForJobs()
-        #expect(try String(contentsOf: f.prompt, encoding: .utf8).hasSuffix("\n\n" + Supervision.steering(f.note)))
+        #expect(try String(contentsOf: f.prompt, encoding: .utf8).contains("\n\n" + Supervision.steering(f.note) + "\n\nYour scratch directory is "))
         let saved = try #require(f.store.all().first { $0.id == verdict.id }?.verdict)
         #expect(saved.applied == true)
         #expect(saved.outcome == "retried")
@@ -433,7 +433,7 @@ struct SupervisorEngineAcceptanceTests {
         if alreadyRan { #expect(!FileManager.default.fileExists(atPath: f.prompt.path)) }
         else {
             #expect(try String(contentsOf: f.prompt, encoding: .utf8)
-                .hasSuffix("\n\n" + Supervision.steering(f.note)))
+                .contains("\n\n" + Supervision.steering(f.note) + "\n\nYour scratch directory is "))
         }
         let ids = Set(f.store.all().map(\.id))
         #expect(Set(await engine.tick().jobs.map(\.id)) == ids)
@@ -467,7 +467,7 @@ struct SupervisorEngineAcceptanceTests {
         #expect(f.store.all().first { $0.id == verdict.id }?.verdict?.outcome == "retried")
         try await f.base.waitForJobs()
         #expect(try String(contentsOf: f.prompt, encoding: .utf8)
-            .hasSuffix("\n\n" + Supervision.steering(f.note)))
+            .contains("\n\n" + Supervision.steering(f.note) + "\n\nYour scratch directory is "))
     }
 
     @Test func retryRunsSameHeadWithNoteOnce() async throws {
@@ -481,7 +481,7 @@ struct SupervisorEngineAcceptanceTests {
         #expect(retried.steered == true)
         try await f.base.waitForJobs()
         let prompt = try String(contentsOf: f.prompt, encoding: .utf8)
-        #expect(prompt.hasSuffix("\n\n" + Supervision.steering(f.note)))
+        #expect(prompt.contains("\n\n" + Supervision.steering(f.note) + "\n\nYour scratch directory is "))
         let saved = try #require(f.store.all().first { $0.id == verdict.id }?.verdict)
         #expect(saved.applied == true)
         #expect(saved.outcome == "retried")
@@ -533,7 +533,7 @@ struct SupervisorEngineAcceptanceTests {
         #expect(run.key.item == flagged.key.item)
         #expect(run.steered == true)
         try await f.base.waitForJobs()
-        #expect(try String(contentsOf: f.prompt, encoding: .utf8).hasSuffix("\n\n" + Supervision.steering(f.note)))
+        #expect(try String(contentsOf: f.prompt, encoding: .utf8).contains("\n\n" + Supervision.steering(f.note) + "\n\nYour scratch directory is "))
         #expect(f.store.all().first { $0.id == verdict.id }?.verdict?.outcome == "retried")
         #expect(f.store.all().first { $0.id == verdict.id }?.verdict?.applied == true)
     }
@@ -561,6 +561,7 @@ private struct SupervisorEngineFixture {
     let head: String
     let store: JobStore
     let note = "Recheck the transient failure, then repeat the original task."
+    /// The steering note ends the flow's task; Bton's own lines (the scratch directory) follow it (bton#7).
     var prompt: URL { base.root.appendingPathComponent("captured-prompt") }
 
     static func make(schedule: Bool = false, enabled: Bool = false) async throws -> Self {
