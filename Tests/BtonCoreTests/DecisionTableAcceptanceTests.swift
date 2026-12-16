@@ -186,7 +186,7 @@ struct DecisionTableAcceptanceTests {
         #expect(candidate.decide?.table != nil)
         // The team's own prompt gets the rows by placeholder.
         let own = try #require(try F.candidate(decide: #"{"by":["dani"],"table":{"names":{"Dani":"dani"}},"prompt":"Rows: {rows} on {issue}"}"#))
-        #expect(own.prompt == "Rows: D-3 on 7")
+        #expect(own.prompt == "Rows: D-3 on 7\n\n" + IssueDrafts.noOutreach)
         // A mention ask carries no rows and the plan no table.
         let mention = try #require(try F.candidate(F.issue(rows: [F.decidedByMe], comments: [F.comment("2", author: "lee", body: "@dani which?")])))
         #expect(mention.decide?.rows == nil)
