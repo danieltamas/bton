@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.46.4 (2026-12-16)
 
 **Bton never agrees to a letter to an institution for you.** Deciding in the owner's place, Bton ruled on kazu#1352 that requests go to the Ministry of Justice and the ÎCCJ, and that a plan waits on their answer. The decider's and the drafter's prompts, a flow's own decide prompt included, now forbid proposing, drafting or agreeing to any letter or request to an authority, court or outside organization: the ruling looks for another published source or leaves the question to the owner.
 
