@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**Homebrew stops warning about the cask on every command.** Homebrew 7 deprecated a cask's `postflight do` block, so on a Mac with the tap every `brew` command, `brew doctor` included, printed a warning naming `Casks/bton.rb` and asking for a report to the tap. The cask clears the quarantine flag with a `postflight_steps` `run` step instead, which Homebrew runs in its sandbox with write access to Bton.app only. The template in `scripts/tap.sh` writes that step for a new tap; the live cask gets the same edit in the tap itself, since the script only changes its version and sha256. Reported and fixed in #6.
+
 ## 0.46.2 (2026-12-13)
 
 **A Claude job's system prompt is read from the prompt cache.** Bton put two values of each job's own in a Claude agent's system prompt: its scratch directory and the code graph line, which names the commit the search is at and how far the memory goes. So no two jobs had the same system prompt, and every job wrote the whole of it to the cache again: on kazu all 1,053 issue jobs of 30 days had different system prompts, and a job's first response read a median 11,000 tokens from the cache and wrote 65,000. Both values now come in the task, after it, as codex has always had them. Measured with the claude CLI on two jobs made by Bton's own command line, each in its own worktree with kazu's instructions: the second job's first response read 11,251 tokens from the cache before and 37,563 after, about 26,000 tokens a job no longer written again when jobs start within the hour of each other. The agent is told the same things; only the place changed.
