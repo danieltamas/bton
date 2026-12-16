@@ -265,7 +265,13 @@ struct IssueDecisionsAcceptanceTests {
         let candidate = try #require(try F.candidate(
             decide: #"{"by":["dani"],"prompt":"Keep this: {issue} | {repo} | {heading}\nverbatim."}"#,
             heading: "## Ruling:"))
-        #expect(candidate.prompt == "Keep this: 7 | synthetic/project | ## Ruling:\nverbatim.")
+        #expect(candidate.prompt == "Keep this: 7 | synthetic/project | ## Ruling:\nverbatim.\n\n" + IssueDrafts.noOutreach)
+    }
+
+    @Test func everyDecideAndDraftPromptForbidsLettersToInstitutions() throws {
+        let custom = try #require(try F.candidate(decide: #"{"by":["dani"],"prompt":"Decide {issue}."}"#))
+        let prompts: [String] = [try #require(custom.prompt), IssueDecisions.prompt(heading: "## Decision:", me: "dani"), IssueDrafts.prompt]
+        for prompt in prompts { #expect(prompt.contains(IssueDrafts.noOutreach)) }
     }
 
     @Test func noDecideMeansNoCandidate() throws {

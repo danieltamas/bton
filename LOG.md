@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**Bton never agrees to a letter to an institution for you.** Deciding in the owner's place, Bton ruled on kazu#1352 that requests go to the Ministry of Justice and the ÎCCJ, and that a plan waits on their answer. The decider's and the drafter's prompts, a flow's own decide prompt included, now forbid proposing, drafting or agreeing to any letter or request to an authority, court or outside organization: the ruling looks for another published source or leaves the question to the owner.
+
 ## 0.46.3 (2026-12-16)
 
 **Homebrew stops warning about the cask on every command.** Homebrew 7 deprecated a cask's `postflight do` block, so on a Mac with the tap every `brew` command, `brew doctor` included, printed a warning naming `Casks/bton.rb` and asking for a report to the tap. The cask clears the quarantine flag with a `postflight_steps` `run` step instead, which Homebrew runs in its sandbox with write access to Bton.app only. The template in `scripts/tap.sh` writes that step for a new tap; the live cask gets the same edit in the tap itself, since the script only changes its version and sha256. Reported and fixed in #6.

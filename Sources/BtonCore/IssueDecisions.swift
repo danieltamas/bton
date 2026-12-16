@@ -31,7 +31,8 @@ public enum IssueDecisions {
         what the code in question does and what was decided or tried before on it; read the code \
         in this worktree for what the graph does not answer. \(question): where \
         they must choose, pick one option, with the reason and what would have changed it; answer \
-        the rest plainly. \(IssueDrafts.rulingBound) Then record it the way the repo's own process (AGENTS.md, docs) says the \
+        the rest plainly. \(IssueDrafts.rulingBound) \(IssueDrafts.noOutreach) A question you \
+        leave to the owner gets no comment: end with one line saying so. Then record it the way the repo's own process (AGENTS.md, docs) says the \
         owner's decision is recorded: post one comment on the issue whose first line starts with \
         `\(heading)`, \(record), and set the labels the process asks for once the question is \
         decided, running its label script if it has one. The comment ends with one line saying \
@@ -248,11 +249,12 @@ public enum IssueDecisions {
               current.commentID == ask.commentID, !isExcepted(issue, words: decide.except ?? [])
         else { return nil }
         let heading = flow.decision?.heading ?? defaultHeading
-        // The flow's own prompt is used as written, its placeholders filled; the issue's text is in
-        // the attachment either way, and a row's id is the one thing of the table that is named.
+        // The flow's own prompt is used as written, its placeholders filled, and the owner's rule on
+        // letters to institutions added; the issue's text is in the attachment either way, and a
+        // row's id is the one thing of the table that is named.
         let prompt = decide.prompt.map {
             DispatchPlanner.fill($0, ["{issue}": String(issue.number), "{repo}": issue.repo, "{heading}": heading,
-                                      "{rows}": ask.rows.joined(separator: ", ")])
+                                      "{rows}": ask.rows.joined(separator: ", ")]) + "\n\n" + IssueDrafts.noOutreach
         } ?? "Issue #\(issue.number) of \(issue.repo). " + prompt(heading: heading, me: me, rows: ask.rows)
         var candidate = DispatchCandidate(
             target: .branch(defaultBranch), move: Move(name: move, owner: me, ownerFromRotation: false, tier: "", hasDispatch: true),
