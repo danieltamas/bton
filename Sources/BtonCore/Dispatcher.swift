@@ -203,6 +203,7 @@ actor Dispatcher {
         job.pressed = candidate.pressed ? true : nil
         job.pushes = candidate.pushes ? true : nil
         job.costCap = candidate.costCap ?? flow?.costPerJob
+        job.fallback = candidate.fallback?.text
         job.issueMove = candidate.issueMove
         job.queueHeads = candidate.queueHeads
         job.proof = candidate.proof.isEmpty ? nil : candidate.proof
@@ -220,6 +221,9 @@ actor Dispatcher {
         hold(lease, for: id)
         log("\(candidate.key): started job \(id.uuidString)")
         jobs.note(id, "started \(candidate.key)")
+        if let usual = candidate.standsInFor, let agent = candidate.agent {
+            jobs.note(id, "\(usual) is unavailable: \(AgentPick(agent: agent, model: candidate.model, effort: candidate.effort).text) runs in its place")
+        }
         // Not awaited: checks and a merge command run for minutes, and the sync that started them
         // would hold every refresh and button behind them. The saved job already counts as running.
         work[id] = Task { [candidate] in
@@ -599,8 +603,14 @@ actor Dispatcher {
         guard exitStatus(job.id) == 0 else {
             // No exit status at all: the agent was killed with its Mac or its session, not by its own failure.
             if exitStatus(job.id) == nil { job.retry = resumesAfterDeath(job) }
-            return await finish(job, status: .failed, detail: AgentFailure.detail(
-                status: exitStatus(job.id), output: AgentFailure.tail(of: jobs.outputURL(job.id)), log: AgentFailure.tail(of: jobs.logURL(job.id))))
+            let detail = AgentFailure.detail(
+                status: exitStatus(job.id), output: AgentFailure.tail(of: jobs.outputURL(job.id)), log: AgentFailure.tail(of: jobs.logURL(job.id)))
+            // The next sync gives the move to whichever of the hat's two agents is available, or holds it.
+            if AgentFailure.isUnavailable(detail: detail), await rerunsOnFallback(job) {
+                job.retry = true
+                job.steer = steerNote(of: job)
+            }
+            return await finish(job, status: .failed, detail: detail)
         }
         if job.key.move == "resolve" {
             let outcome = await proved(job, outcome: await resolveOutcome(of: job))

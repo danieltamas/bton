@@ -64,6 +64,31 @@ extension Engine {
         }
     }
 
+    /// Puts a PR move whose agent was unavailable back in line, once per job and again after a
+    /// restart, where the sync would not start it by itself: a repo that starts nothing on its own,
+    /// a press (which stands for the run that replaces it), a resolve. Judged on the PR as just
+    /// read: on another head or round the line would start a move nobody asked for. Returns the picks.
+    func requeueUnavailable(_ pullRequests: [PullRequest], flow: Flow, repo: WatchedRepo, me: String) -> Set<String> {
+        let all = jobs.all()
+        var picks: Set<String> = []
+        for job in all where job.status == .failed && job.retry == true && job.fallback != nil
+            && job.key.repo.caseInsensitiveCompare(repo.slug) == .orderedSame && job.detail.map(AgentFailure.isUnavailable) == true
+            && (job.endedAt ?? .distantPast) >= Date.now.addingTimeInterval(-Supervision.window)
+            && !requeuedUnavailable.contains(job.id) {
+            requeuedUnavailable.insert(job.id)
+            guard !repo.startsMoves || job.pressed == true || job.key.move == "resolve",
+                  let pr = pullRequests.first(where: { "pr-\($0.number)" == job.key.item }),
+                  job.key.move == "resolve" || FlowEngine.move(for: pr, flow: flow)?.name == job.key.move,
+                  DispatchPlanner.key(for: pr, move: job.key.move, flow: flow, me: me, repo: repo.slug) == job.key,
+                  !all.contains(where: { $0.key == job.key && $0.startedAt > job.startedAt }) else { continue }
+            runNext(repo: job.key.repo, item: job.key.item, pressed: job.pressed == true, inherited: job.steered == true)
+            ask(job.key)
+            picks.insert(Self.pick(repo: job.key.repo, item: job.key.item))
+            log("\(job.key): \(job.agent ?? "its agent") is unavailable, back in line")
+        }
+        return picks
+    }
+
     /// The end of a job's log and of its final output.
     nonisolated func supervisorLog(_ job: Job) -> String {
         let read = { (url: URL) in

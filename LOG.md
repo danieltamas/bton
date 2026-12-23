@@ -2,6 +2,10 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
+## Unreleased
+
+**Reviews go on when Codex runs out of credits.** On 2026-12-23 the Codex workspace ran out of credits and every review on the Mac failed in about 30 seconds, on 11 PRs, until someone read the log. A hat now has a fallback (Settings > Agents > Hats, "When it is unavailable"): while its agent is out of credits, logged out or not installed, the hat's moves run as the fallback, `claude:claude-opus-5-6 high` for one. A job that finds its agent out of credits is run again as the fallback on the same head, with no Retry to press, and the agent is tried again after 30 minutes. With both out, the move waits for the first one back. A review by the fallback says under its heading who wrote it and in whose place. Without a fallback such a job still fails, but it says "agent out of credits" and no supervisor is paid to find that out.
+
 ## 0.46.4 (2026-12-16)
 
 **Bton never agrees to a letter to an institution for you.** Deciding in the owner's place, Bton ruled on kazu#1352 that requests go to the Ministry of Justice and the ÎCCJ, and that a plan waits on their answer. The decider's and the drafter's prompts, a flow's own decide prompt included, now forbid proposing, drafting or agreeing to any letter or request to an authority, court or outside organization: the ruling looks for another published source or leaves the question to the owner.

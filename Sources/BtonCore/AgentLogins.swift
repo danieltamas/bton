@@ -13,6 +13,12 @@ public enum AgentFailure {
     static let startNote = "agent starts"
     static let loginPhrases = ["failed to authenticate", "oauth session expired", "invalid api key", "please run /login",
                                "not logged in"]
+    /// How codex and Claude say the account cannot pay for or take another run now: a whole line of
+    /// the CLI's own, since codex's log ends with whatever text the agent last read.
+    static let creditLine = #"^((api )?error: )?("#
+        + #"your workspace is out of credits|you['\u2019]ve (hit|reached) your [a-z0-9 ]*limit\b|"#
+        + #"you['\u2019]re out of [a-z ]*(credits|usage)\b|claude (ai )?usage limit reached|credit balance is too low|quota exceeded\b)"#
+    static let creditPrefix = "agent out of credits"
 
     /// The last line the agent printed, else the last line of its log that is not one of Bton's notes.
     /// It may quote a contributor, so escapes and invisible characters are dropped before it is shown.
@@ -26,6 +32,16 @@ public enum AgentFailure {
         return loginPhrases.contains { lowered.contains($0) }
     }
 
+    public static func isCreditFailure(_ text: String) -> Bool {
+        plain(text).range(of: creditLine, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Whether a job's detail says its agent could not run at all, whatever the work: another
+    /// agent can still do it.
+    static func isUnavailable(detail: String) -> Bool {
+        detail.hasPrefix(creditPrefix) || detail.hasPrefix("agent logged out")
+    }
+
     public static func detail(status: Int32?, output: String, log: String) -> String {
         let reason = reason(output: output, log: log)
         // The agent's own errors only: what it last said, and its stderr since it started, never a
@@ -35,6 +51,10 @@ public enum AgentFailure {
         let stderr = start.map { all[($0 + 1)...].joined(separator: "\n") } ?? log
         let recent = lines(output).suffix(1) + lines(stderr).suffix(loginLines)
         if recent.contains(where: isLoginFailure) { return "agent logged out: \(reason ?? "")" }
+        // The line itself, not the last one: codex prints its token count after it.
+        if let line = recent.last(where: isCreditFailure) {
+            return "\(creditPrefix): \(plain(line).prefix(reasonLimit))"
+        }
         // No status: most often the wrapper that writes it died with the agent (a kill from outside
         // Bton, the Mac restarting), but a status file that could not be written or read looks the same.
         return "agent exited \(status.map(String.init) ?? "without a status (killed, or its exit was not recorded)")"
@@ -75,6 +95,26 @@ public enum AgentFailure {
         let unescaped = line.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
         let scalars = unescaped.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
         return String(scalars).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// Agents whose account ran out of credits or hit its usage limit. Nothing says when they are
+/// back, so one is tried again `retryAfter` after its last such failure.
+public enum AgentCredits {
+    static let retryAfter: TimeInterval = 30 * 60
+
+    /// The agents that failed for credits within `retryAfter` and have not finished a job since.
+    public static func spent(jobs: [Job], now: Date = .now) -> Set<String> {
+        var failed: [String: Date] = [:], succeeded: [String: Date] = [:]
+        for job in jobs {
+            guard let agent = job.agent, let ended = job.endedAt, now.timeIntervalSince(ended) < retryAfter else { continue }
+            if job.status == .succeeded {
+                succeeded[agent] = max(ended, succeeded[agent] ?? ended)
+            } else if job.status == .failed, job.detail?.hasPrefix(AgentFailure.creditPrefix) == true {
+                failed[agent] = max(ended, failed[agent] ?? ended)
+            }
+        }
+        return Set(failed.filter { agent, at in at > succeeded[agent] ?? .distantPast }.keys)
     }
 }
 

@@ -48,6 +48,13 @@ public struct DispatchCandidate: Sendable {
     public var model: String?
     /// How hard the agent thinks; nil runs its own default.
     public var effort: String?
+    /// Who can run the move again when its agent turns out to be unavailable: the hat's fallback,
+    /// or the usual agent when this run is the fallback's; nil when the hat has none.
+    public var fallback: AgentPick?
+    /// The unavailable agent this run's agent replaces.
+    public var standsInFor: String?
+    /// The hat's agent and its fallback are both unavailable: not started by this sync.
+    public var waitsForAgent = false
     /// The agents the run's Claude may ask, by name: a schedule's, or a PR move's from the flow.
     public var helpers: [String] = []
     /// The flow's `checks` do not run first: a rule's `"checks": false`, and every resolve, whose

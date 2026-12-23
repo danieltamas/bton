@@ -3,7 +3,7 @@ import Foundation
 /// What went wrong with an ended job, read from its status, detail and cost: the Jobs row and the
 /// notification show it, and a flagged job is what the supervisor looks at.
 public enum JobFlag: String, Codable, Sendable, CaseIterable {
-    case timedOut, leaseLost, noVerdict, postFailed, agentFailed, failed, repeated, costly, loggedOut
+    case timedOut, leaseLost, noVerdict, postFailed, agentFailed, failed, repeated, costly, loggedOut, outOfCredits
     /// The same cause (`Cause.key`) failed on another item of the repo within `Cause.window`.
     case recurring
 }
@@ -39,6 +39,7 @@ public enum Watchdog {
         if detail.hasPrefix("final message names no") { return .noVerdict }
         if detail.hasPrefix("posting the review failed") || detail.hasPrefix("decision posted; remove") { return .postFailed }
         if detail.hasPrefix("agent exited") { return .agentFailed }
+        if detail.hasPrefix(AgentFailure.creditPrefix) { return .outOfCredits }
         if detail.hasPrefix("agent logged out") { return .loggedOut }
         return .failed
     }

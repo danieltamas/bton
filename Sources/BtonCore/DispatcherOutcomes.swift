@@ -12,6 +12,28 @@ extension Dispatcher {
         agent.map { AgentLogins.held(jobs: jobs.all(), loggedInAt: AgentLogins.load(home: jobs.home)).contains($0) } ?? false
     }
 
+    /// Whether a job whose agent was unavailable runs again by itself. Not the registry's, whose next
+    /// run is tomorrow's; not an issue's build unless its branch surely has no PR yet: one that ran
+    /// out after opening it is done, and a second build would push under the PR's own moves.
+    func rerunsOnFallback(_ job: Job) async -> Bool {
+        guard job.fallback != nil, job.key.move != FeatureJob.move else { return false }
+        guard job.key.move == IssueIntake.move else { return true }
+        guard let worktree = job.worktree.map({ URL(fileURLWithPath: $0, isDirectory: true) }),
+              let shown = try? await runner.run("/usr/bin/git", ["branch", "--show-current"], in: worktree, timeout: .seconds(30)),
+              shown.status == 0 else { return false }
+        let branch = String(decoding: shown.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !branch.isEmpty else { return false }
+        do { return try await github.openPullRequest(repo: job.key.repo, branch: branch) == nil } catch { return false }
+    }
+
+    /// The supervisor's note a steered job ran with, for the run that replaces it: `Supervision.steered`
+    /// reads the move's newest job alone.
+    func steerNote(of job: Job) -> String? {
+        guard job.steered == true else { return nil }
+        return jobs.all().filter { $0.id != job.id && $0.key == job.key && $0.steer != nil }
+            .max { $0.startedAt < $1.startedAt }?.steer
+    }
+
     /// The marker of the comment that says a move's checks failed on a head: one per move and
     /// head, whatever the round, so the same failure is never posted twice.
     static func checkFailedMarker(move: String, head: String) -> String { "check-failed \(move)@\(head)" }

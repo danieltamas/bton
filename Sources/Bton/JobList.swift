@@ -144,6 +144,7 @@ extension JobFlag {
         case .postFailed: "not posted"
         case .agentFailed: "agent crashed"
         case .loggedOut: "logged out"
+        case .outOfCredits: "out of credits"
         case .failed: nil
         case .repeated: "failed again"
         case .costly: "costly"

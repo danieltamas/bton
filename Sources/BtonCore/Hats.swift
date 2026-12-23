@@ -35,13 +35,17 @@ public enum Hat: String, CaseIterable, Codable, Sendable {
 public struct HatSettings: Codable, Hashable, Sendable {
     public var pick: String?
     public var playbook: String?
+    /// Who does the role's work while its agent is unavailable (out of credits, logged out, not
+    /// installed), as `AgentPick` text; nil: nobody, the work waits or fails.
+    public var fallback: String?
 
-    public init(pick: String? = nil, playbook: String? = nil) {
+    public init(pick: String? = nil, playbook: String? = nil, fallback: String? = nil) {
         self.pick = pick
         self.playbook = playbook
+        self.fallback = fallback
     }
 
-    public var isEmpty: Bool { pick == nil && playbook == nil }
+    public var isEmpty: Bool { pick == nil && playbook == nil && fallback == nil }
 }
 
 public enum Hats {
@@ -58,6 +62,20 @@ public enum Hats {
     public static func pick(for hat: Hat, settings: [String: HatSettings], agents: [String: AgentTemplate]) -> AgentPick? {
         guard let pick = settings[hat.rawValue]?.pick.flatMap(AgentPick.init), agents[pick.agent] != nil else { return nil }
         return pick
+    }
+
+    /// This Mac's fallback for a hat, when it names one and an agent here.
+    public static func fallback(for hat: Hat, settings: [String: HatSettings], agents: [String: AgentTemplate]) -> AgentPick? {
+        settings[hat.rawValue]?.fallback.flatMap(AgentPick.init).flatMap { agents[$0.agent] != nil ? $0 : nil }
+    }
+
+    /// Ends a review prompt run by the fallback: a prompt written for the usual agent may call it
+    /// the other vendor, and the PR's readers must see who reviewed.
+    static func fallbackNote(usual: String, fallback: AgentPick) -> String {
+        "\n\nThe usual reviewer, \(usual), is unavailable, so you (\(fallback.text)) review in its place. Where the "
+            + "instructions above say you are another vendor than the author's agent, that does not hold for this run: "
+            + "judge as strictly as if the author were a stranger. Add this line under your review's heading: "
+            + "`Reviewer: \(fallback.text), in place of \(usual) (unavailable)`."
     }
 
     /// A playbook line that names a file rather than holding the text.

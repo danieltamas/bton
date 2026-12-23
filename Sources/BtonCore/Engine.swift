@@ -93,6 +93,8 @@ public actor Engine {
     var timing = SyncTiming()
     /// Steered retries are put back in line once, at the first tick after a start.
     var restoredRetries = false
+    /// Jobs already put back in line because their agent was unavailable (`requeueUnavailable`).
+    var requeuedUnavailable: Set<UUID> = []
     /// Each repo's open issues as last read, by lowercased slug: a failed read keeps the last.
     var openIssues: [String: [OpenIssue]] = [:]
     /// How many pages of 50 each repo's issue read fetches (Load more adds one), by lowercased slug.
@@ -297,7 +299,7 @@ public actor Engine {
     public func tick(dispatching: Bool = true, onRead: (@Sendable (Snapshot) async -> Void)? = nil) async -> Snapshot {
         var snapshot = Snapshot()
         // A pick made while this tick awaits GitHub is the next tick's to judge.
-        let picksAtStart = Set(next)
+        var picksAtStart = Set(next)
         deferred = [:]
         heldThisTick = []
         timing = SyncTiming()
@@ -409,6 +411,7 @@ public actor Engine {
                             }
                         }
                         timing.lap("\(name) stale notices")
+                        picksAtStart.formUnion(requeueUnavailable(read.pullRequests, flow: flow, repo: read.repo, me: read.viewer))
                         var candidates = DispatchPlanner.candidates(read.pullRequests, flow: flow, me: read.viewer, repo: read.repo.slug)
                         // A teammate's review left past the flow's handOverHours: this Mac's turn, like
                         // its own moves, only where the repo starts moves on its own.
@@ -498,8 +501,10 @@ public actor Engine {
                                                  clone: clone, codeGraph: config.buildsGraph(read.repo),
                                                  model: config.draftModel ?? BtonConfig.defaultDraftModel).map { ($0, clone, nil) }
                     // Every agent job of this repo runs under its hat and starts with what the registry knows about its work.
+                    let unavailable = unavailableAgents(config)
                     for index in first..<pending.count {
-                        let hatted = Self.hatted(pending[index].candidate, repo: read.repo, hats: config.hatSettings, agents: config.agents)
+                        let hatted = Self.hatted(pending[index].candidate, repo: read.repo, hats: config.hatSettings, agents: config.agents,
+                                                 unavailable: unavailable)
                         pending[index].candidate = Self.withFeatureContext(hatted, report: snapshot.features[read.repo.slug])
                     }
                     // Nothing of this repo but its text-only jobs starts while a service its environment names does not answer.
@@ -590,8 +595,10 @@ public actor Engine {
                                              me: read.viewer, agents: config.agents, merged: read.merged, issuesFresh: true,
                                              clone: clone, codeGraph: config.buildsGraph(read.repo),
                                              model: config.draftModel ?? BtonConfig.defaultDraftModel).map { ($0, clone, nil) }
+                let unavailable = unavailableAgents(config)
                 for index in first..<pending.count {
-                    let hatted = Self.hatted(pending[index].candidate, repo: read.repo, hats: config.hatSettings, agents: config.agents)
+                    let hatted = Self.hatted(pending[index].candidate, repo: read.repo, hats: config.hatSettings, agents: config.agents,
+                                             unavailable: unavailable)
                     pending[index].candidate = Self.withFeatureContext(hatted, report: snapshot.features[read.repo.slug])
                 }
                 guard first < pending.count else { continue }
@@ -644,7 +651,7 @@ public actor Engine {
             // Read again each round: an agent may have logged out while the last round started jobs.
             let held = heldAgents()
             let open = pending.map(\.candidate).filter { candidate in
-                !refused.contains(candidate.key) && !(candidate.agent.map(held.contains) ?? false)
+                !refused.contains(candidate.key) && !candidate.waitsForAgent && !(candidate.agent.map(held.contains) ?? false)
             }
             let selected = DispatchPlanner.select(open, jobs: jobs.all(), maxAgents: config.maxAgents,
                                                   agents: config.agents, first: next)
@@ -695,9 +702,11 @@ public actor Engine {
         }
         next.removeAll { picksAtStart.contains($0) && !kept.contains($0) }
         let refusedPicks = Set(refused.map { Self.pick(repo: $0.repo, item: $0.item) })
+        let agentless = Set(pending.filter(\.candidate.waitsForAgent).map { Self.pick(repo: $0.candidate.key.repo, item: $0.candidate.key.item) })
         let judged = Dictionary(next.filter { !started.contains($0) && (!judgedOnly || picksAtStart.contains($0)) }.map { pick in
             (pick, deferred[pick] ?? (unplanned.contains { pick.hasPrefix($0 + "#") } ? "its repo could not be read this sync"
                 : refusedPicks.contains(pick) ? "another job or Mac holds the PR's lease, or its job could not be recorded"
+                : agentless.contains(pick) ? "its agent and the fallback are both unavailable (out of credits, logged out or not installed)"
                 : runnable.contains(pick) ? "waiting for a free agent slot (\(config.maxAgents) at most) or its agent to log in"
                 : "the PR's move is not one Bton can start now"))
         }) { first, _ in first }

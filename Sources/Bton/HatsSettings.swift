@@ -24,6 +24,11 @@ struct HatsSettings: View {
                                     rulesPlaceholder: PRPlaybook.core, rulesHeight: 220) { line, playbook in
                         try store.setHat(hat, pick: line, playbook: playbook)
                     }
+                    AgentPickEditor(title: "When it is unavailable", symbol: "arrow.triangle.branch", current: settings?.fallback,
+                                    fallback: "no fallback", clearTitle: "No fallback") { line, _ in
+                        try store.setHatFallback(hat, pick: line)
+                    }
+                    .help("Runs this hat's moves while its agent is out of credits, logged out or not installed. An agent out of credits is tried again after 30 minutes.")
                     if settings?.playbook.flatMap(Hats.file(in:)) != nil {
                         Chip(text: "playbook from a file", symbol: "doc.text", color: Theme.neutral, style: .outline)
                     }

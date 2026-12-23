@@ -48,14 +48,38 @@ extension AppStore {
     func setHat(_ hat: Hat, pick text: String, playbook: String) throws {
         let pick = try validPick(text)
         if let pick, let problem = Hats.problem(pick: pick, for: hat, agents: agents) { throw SettingsError.invalid(problem) }
+        if let pick, Hats.fallback(for: hat, settings: hats, agents: agents)?.agent == pick.agent {
+            throw SettingsError.invalid("\(pick.agent) is this hat's fallback: change the fallback first.")
+        }
         let playbook = playbook.trimmingCharacters(in: .whitespacesAndNewlines)
         guard playbook.count <= 20_000 else { throw SettingsError.invalid("A playbook is 20000 characters at most.") }
         if let file = Hats.file(in: playbook), !FileManager.default.isReadableFile(atPath: file.path) {
             throw SettingsError.invalid("No readable file at \(file.path).")
         }
-        let settings = HatSettings(pick: pick?.text, playbook: playbook.isEmpty ? nil : playbook)
+        try updateHat(hat) {
+            $0.pick = pick?.text
+            $0.playbook = playbook.isEmpty ? nil : playbook
+        }
+    }
+
+    /// Who does a hat's work while its agent is unavailable; empty: nobody.
+    func setHatFallback(_ hat: Hat, pick text: String) throws {
+        let pick = try validPick(text)
+        if let pick {
+            if let problem = Hats.problem(pick: pick, for: hat, agents: agents) { throw SettingsError.invalid(problem) }
+            if Hats.pick(for: hat, settings: hats, agents: agents)?.agent == pick.agent {
+                throw SettingsError.invalid("\(pick.agent) already runs this hat: pick another agent, since the same one is out of credits under every model.")
+            }
+        }
+        try updateHat(hat) { $0.fallback = pick?.text }
+    }
+
+    /// Changes one hat's settings; one left empty goes back to Bton.
+    private func updateHat(_ hat: Hat, _ change: (inout HatSettings) -> Void) throws {
         try update { config in
             var hats = config.hatSettings
+            var settings = hats[hat.rawValue] ?? HatSettings()
+            change(&settings)
             hats[hat.rawValue] = settings.isEmpty ? nil : settings
             config.hats = hats.isEmpty ? nil : hats
         }

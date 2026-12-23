@@ -67,6 +67,9 @@ public struct Job: Identifiable, Hashable, Codable, Sendable {
     public var review: ReviewTarget?
     /// The owner asked for this failed or stopped move to run again on the same head.
     public var retry: Bool?
+    /// `DispatchCandidate.fallback` as `AgentPick` text: with one, the move runs again when this job's
+    /// agent turns out to be unavailable. Kept so a restarted Bton that adopts the job does the same.
+    public var fallback: String?
     /// A person started it (Merge, a pill, Retry, Take): a supervisor's retry of it is pressed too.
     public var pressed: Bool?
     /// The agent edits the PR's branch: the job succeeded only if the PR's head moved by its end.

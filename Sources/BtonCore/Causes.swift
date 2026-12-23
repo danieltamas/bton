@@ -23,6 +23,7 @@ public enum Cause {
             let code = detail.dropFirst("agent exited ".count).prefix { $0.isNumber }
             return code.isEmpty ? "agent-exit" : "agent-exit:" + code
         }
+        if detail.hasPrefix(AgentFailure.creditPrefix) { return "agent-credits" }
         if detail.hasPrefix("lease lost") { return "lease-lost" }
         if detail.hasPrefix("posting the review failed") { return "post-failed" }
         if detail.hasPrefix("proves nothing: ") { return "proves-nothing" }

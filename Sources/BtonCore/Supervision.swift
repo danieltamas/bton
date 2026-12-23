@@ -162,6 +162,10 @@ public enum Supervision {
         // Before every suffix below: this detail ends with the agent's own words.
         if detail.hasPrefix(DispatchPlanner.noPushCanClear) {
             known = (.none, "no Retry until the PR gets a new comment; a new head or a review by someone else starts the fix again")
+        } else if AgentFailure.isUnavailable(detail: detail), job.retry == true, let fallback = job.fallback {
+            known = (.none, "the move runs again by itself: as \(fallback), or as whichever of the two agents is available first")
+        } else if detail.hasPrefix(AgentFailure.creditPrefix) {
+            known = (.escalate, "the agent's account is out of credits or at its limit: add credits or wait for the reset, then press Retry; a fallback in Settings > Agents > Hats covers the next time")
         } else if detail.hasPrefix("waiting: ") {
             known = (.none, "waits for a Mac that has the tool: Bton runs the move again in 30 minutes, or at once when pressed")
         } else if detail.hasSuffix(" not found on this Mac's PATH") {
