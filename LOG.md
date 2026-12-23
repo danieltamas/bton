@@ -2,7 +2,7 @@
 
 What changed in each release, newest first. Each entry is also that release's notes on GitHub.
 
-## Unreleased
+## 0.47.0 (2026-12-24)
 
 **Reviews go on when Codex runs out of credits.** On 2026-12-23 the Codex workspace ran out of credits and every review on the Mac failed in about 30 seconds, on 11 PRs, until someone read the log. A hat now has a fallback (Settings > Agents > Hats, "When it is unavailable"): while its agent is out of credits, logged out or not installed, the hat's moves run as the fallback, `claude:claude-opus-5-6 high` for one. A job that finds its agent out of credits is run again as the fallback on the same head, with no Retry to press, and the agent is tried again after 30 minutes. With both out, the move waits for the first one back. A review by the fallback says under its heading who wrote it and in whose place. Without a fallback such a job still fails, but it says "agent out of credits" and no supervisor is paid to find that out.
 
